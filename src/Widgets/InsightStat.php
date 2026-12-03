@@ -65,26 +65,42 @@ class InsightStat extends StatsOverviewWidget
         }
 
         $note = trim((string) ($this->config['description'] ?? ''));
-        $filterSummary = $insights->filterSummary($this->config);
+        $showPeriod = (bool) ($this->config['show_period'] ?? true);
+        $filterSummary = (bool) ($this->config['show_filters'] ?? false)
+            ? $insights->filterSummary($this->config)
+            : null;
         $customColor = $this->config['color'] ?? null;
         $color = is_string($customColor) && array_key_exists($customColor, self::COLORS) ? $customColor : null;
 
         if (InsightQuery::window($this->config)[0] === null) {
-            $description = implode(' · ', array_filter([$note !== '' ? $note : null, 'All time', $filterSummary]));
+            $description = implode(' · ', array_filter([
+                $note !== '' ? $note : null,
+                $showPeriod ? 'All time' : null,
+                $filterSummary,
+            ]));
 
-            return [$color ? $stat->description($description)->color($color) : $stat->description($description)];
+            if ($description !== '') {
+                $stat->description($description);
+            }
+
+            return [$color ? $stat->color($color) : $stat];
         }
 
         $previous = $insights->value($this->config, period: 1);
         $change = $previous == 0 ? null : ($value - $previous) / abs($previous) * 100;
         [, $trend] = $insights->series([...$this->config, 'group_by' => InsightQuery::sparklineBucket($this->config)]);
 
-        $periodText = InsightQuery::describe($this->config).($change === null ? '' : sprintf(' · %+.0f%% vs previous', $change));
+        $periodText = $showPeriod
+            ? InsightQuery::describe($this->config).($change === null ? '' : sprintf(' · %+.0f%% vs previous', $change))
+            : ($change === null ? null : sprintf('%+.0f%% vs previous', $change));
         $description = implode(' · ', array_filter([$note !== '' ? $note : null, $periodText, $filterSummary]));
+
+        if ($description !== '') {
+            $stat->description($description);
+        }
 
         return [
             $stat
-                ->description($description)
                 ->descriptionIcon(match (true) {
                     $change > 0 => 'heroicon-m-arrow-trending-up',
                     $change < 0 => 'heroicon-m-arrow-trending-down',
