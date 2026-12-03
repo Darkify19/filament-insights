@@ -1,7 +1,12 @@
 <?php
 
+use CarlJanzell\FilamentInsights\Tests\Fixtures\Filament\CustomerResource;
 use CarlJanzell\FilamentInsights\Tests\Fixtures\Filament\OrderResource;
+use CarlJanzell\FilamentInsights\Tests\Fixtures\Models\Customer;
+use CarlJanzell\FilamentInsights\Widgets\InsightBreakdown;
 use CarlJanzell\FilamentInsights\Widgets\InsightChart;
+use CarlJanzell\FilamentInsights\Widgets\InsightHero;
+use CarlJanzell\FilamentInsights\Widgets\InsightNote;
 use CarlJanzell\FilamentInsights\Widgets\InsightStat;
 use CarlJanzell\FilamentInsights\Widgets\InsightTable;
 use Filament\Support\RawJs;
@@ -86,6 +91,7 @@ it('renders stat notes, filters, custom colors and icons', function () {
             'color' => 'success',
             'icon' => 'heroicon-m-check-circle',
             'filters' => [['column' => 'status', 'operator' => 'equals', 'value' => 'paid']],
+            'show_filters' => true,
         ],
         'resource' => OrderResource::class,
     ])
@@ -107,6 +113,7 @@ it('applies accent colors and filters on charts', function () {
         'column' => 'total',
         'group_by' => 'status',
         'filters' => [['column' => 'status', 'operator' => 'equals', 'value' => 'paid']],
+        'show_filters' => true,
     ]);
 
     $data = invoke($chart, 'getData');
@@ -117,72 +124,191 @@ it('applies accent colors and filters on charts', function () {
         ->and($chart->getDescription())->toBe('Approved only · All time · Status is Paid');
 });
 
-it('renders a grouped summary table with ranks, shares, currency, filters and totals', function () {
-    order(['status' => 'paid', 'total' => 300]);
-    order(['status' => 'paid', 'total' => 100]);
-    order(['status' => 'pending', 'total' => 100]);
+it('renders a records list table with formatted columns, live search, sorting, and filters', function () {
+    order(['status' => 'paid', 'total' => 300, 'is_paid' => true]);
+    order(['status' => 'pending', 'total' => 100, 'is_paid' => false]);
 
     Livewire::test(InsightTable::class, [
         'config' => [
-            'label' => 'Revenue by Status',
-            'description' => 'Active orders',
-            'aggregate' => 'sum',
-            'column' => 'total',
-            'format' => 'money',
-            'group_by' => 'status',
-            'color' => 'success',
+            'label' => 'Recent Orders',
+            'description' => 'All orders',
+            'columns' => ['status', 'total', 'is_paid'],
+            'sort_by' => 'total',
+            'sort_direction' => 'desc',
+            'limit' => 10,
+            'searchable' => true,
         ],
         'resource' => OrderResource::class,
     ])
-        ->assertSee('Revenue by Status')
-        ->assertSee('Active orders · All time')
+        ->assertSee('Recent Orders')
+        ->assertSee('All orders · All time')
         ->assertSee('Paid')
         ->assertSee('Pending')
-        ->assertSee(Number::currency(400, 'PHP'))
-        ->assertSee(Number::currency(100, 'PHP'))
-        ->assertSee('80.0%')
-        ->assertSee('20.0%')
-        ->assertSee('Total')
-        ->assertSee(Number::currency(500, 'PHP'));
-
-    Livewire::test(InsightTable::class, [
-        'config' => [
-            'label' => 'Status Summary',
-            'aggregate' => 'count',
-            'group_by' => 'status',
-            'show_total' => false,
-        ],
-        'resource' => OrderResource::class,
-    ])
-        ->assertSee('Paid')
-        ->assertSee('Pending')
-        ->assertDontSee('<tfoot>', escape: false);
+        ->assertSee('300')
+        ->assertSee('100')
+        ->assertSee('Yes')
+        ->assertSee('No')
+        ->set('search', 'paid')
+        ->assertSee('300')
+        ->assertDontSee('Pending');
 });
 
-it('renders a timeline table and an empty state when no records match', function () {
-    $this->travelTo('2026-03-10 12:00');
-    order(['ordered_at' => '2026-03-10 09:00', 'status' => 'paid']);
-
-    $table = widget(InsightTable::class, [
-        'label' => 'Daily Orders',
-        'aggregate' => 'count',
-        'group_by' => '@day',
-        'date_column' => 'ordered_at',
-        'range' => 7,
-    ]);
-
-    $data = invoke($table, 'getTableData');
-    expect($data['showRank'])->toBeFalse()
-        ->and($data['groupHeader'])->toBe('Day')
-        ->and($data['rows'])->toHaveCount(7);
+it('renders an empty state when no records match a table filter', function () {
+    order(['status' => 'paid', 'total' => 100]);
 
     Livewire::test(InsightTable::class, [
         'config' => [
             'label' => 'Pending Only',
-            'aggregate' => 'count',
-            'group_by' => 'status',
+            'columns' => ['status', 'total'],
             'filters' => [['column' => 'status', 'operator' => 'equals', 'value' => 'pending']],
         ],
         'resource' => OrderResource::class,
     ])->assertSee('No matching records');
+});
+
+it('renders records tables with BelongsTo titles and stats with related filters', function () {
+    $ada = Customer::create(['name' => 'Ada', 'tier' => 'Gold', 'is_vip' => true]);
+    $lin = Customer::create(['name' => 'Lin', 'tier' => 'Silver', 'is_vip' => false]);
+
+    order(['customer_id' => $ada->id, 'total' => 100]);
+    order(['customer_id' => $ada->id, 'total' => 100]);
+    order(['customer_id' => $ada->id, 'total' => 100]);
+    order(['customer_id' => $lin->id, 'total' => 50]);
+
+    Livewire::test(InsightTable::class, [
+        'config' => [
+            'label' => 'Customer Directory',
+            'columns' => ['name', 'tier', 'is_vip'],
+            'sort_by' => 'name',
+            'sort_direction' => 'asc',
+        ],
+        'resource' => CustomerResource::class,
+    ])
+        ->assertSee('Customer Directory')
+        ->assertSee('Ada')
+        ->assertSee('Lin')
+        ->assertSee('Gold')
+        ->assertSee('Silver');
+
+    Livewire::test(InsightStat::class, [
+        'config' => [
+            'label' => 'VIP Orders',
+            'aggregate' => 'count',
+            'filters' => [['column' => 'customer.is_vip', 'operator' => 'equals', 'value' => '1']],
+            'show_filters' => true,
+        ],
+        'resource' => OrderResource::class,
+    ])
+        ->assertSee('VIP Orders')
+        ->assertSee('3')
+        ->assertSee('Customer → Is Vip is Yes');
+});
+
+it('renders modern horizontal bar, stacked bar, doughnut center KPI, and breakdown widgets', function () {
+    order(['status' => 'paid', 'total' => 200, 'is_paid' => true]);
+    order(['status' => 'paid', 'total' => 100, 'is_paid' => true]);
+    order(['status' => 'pending', 'total' => 100, 'is_paid' => false]);
+
+    $horizontal = widget(InsightChart::class, [
+        'label' => 'By Status (Horizontal)',
+        'chart' => 'horizontal_bar',
+        'aggregate' => 'sum',
+        'column' => 'total',
+        'group_by' => 'status',
+    ]);
+    expect(invoke($horizontal, 'getType'))->toBe('bar')
+        ->and((string) invoke($horizontal, 'getOptions'))->toContain("indexAxis: 'y'");
+
+    $stacked = widget(InsightChart::class, [
+        'label' => 'Stacked by Paid Flag',
+        'chart' => 'stacked_bar',
+        'aggregate' => 'count',
+        'group_by' => 'status',
+        'stack_by' => 'is_paid',
+    ]);
+    $stackedData = invoke($stacked, 'getData');
+    expect($stackedData['labels'])->toBe(['Paid', 'Pending'])
+        ->and($stackedData['datasets'])->toHaveCount(2);
+
+    Livewire::test(InsightChart::class, [
+        'config' => [
+            'label' => 'Revenue Share',
+            'chart' => 'doughnut',
+            'aggregate' => 'sum',
+            'column' => 'total',
+            'group_by' => 'status',
+        ],
+        'resource' => OrderResource::class,
+    ])
+        ->assertSee('Revenue Share')
+        ->assertSee('400')
+        ->assertSee('Paid leads at 75.0% (300).');
+
+    Livewire::test(InsightBreakdown::class, [
+        'config' => [
+            'label' => 'Status Distribution',
+            'chart' => 'distribution',
+            'aggregate' => 'sum',
+            'column' => 'total',
+            'group_by' => 'status',
+        ],
+        'resource' => OrderResource::class,
+    ])
+        ->assertSee('Status Distribution')
+        ->assertSee('75.0%')
+        ->assertSee('25.0%');
+
+    Livewire::test(InsightBreakdown::class, [
+        'config' => [
+            'label' => 'Status Metric Cards',
+            'chart' => 'cards',
+            'aggregate' => 'sum',
+            'column' => 'total',
+            'group_by' => 'status',
+            'show_insight' => false,
+        ],
+        'resource' => OrderResource::class,
+    ])
+        ->assertSee('Status Metric Cards')
+        ->assertSee('75.0% of total')
+        ->assertDontSee('Paid leads at');
+});
+
+it('renders editorial hero banners and note blocks with safe URL sanitization', function () {
+    order(['status' => 'paid', 'total' => 100]);
+    order(['status' => 'pending', 'total' => 50]);
+
+    Livewire::test(InsightHero::class, [
+        'config' => [
+            'variant' => 'split',
+            'eyebrow' => 'Live Dashboard',
+            'label' => 'Order Performance Observatory',
+            'highlight' => 'Performance',
+            'description' => 'Live order metrics.',
+            'metrics' => [
+                ['source' => 'model', 'resource' => OrderResource::class, 'label' => 'Orders'],
+                ['source' => 'custom', 'value' => '98%', 'label' => 'Fulfilled'],
+            ],
+            'cards' => [
+                ['icon' => 'heroicon-m-chart-bar', 'title' => 'Overview', 'subtitle' => 'Jump down', 'url' => '#section-overview'],
+                ['icon' => 'heroicon-m-sparkles', 'title' => 'Blocked', 'url' => 'javascript:alert(1)'],
+            ],
+        ],
+    ])
+        ->assertSee('Live Dashboard')
+        ->assertSeeHtml('<span class="fi-insights-hero-accent">Performance</span>')
+        ->assertSee('2')
+        ->assertSee('98%')
+        ->assertSeeHtml('href="#section-overview"')
+        ->assertDontSeeHtml('href="javascript:alert(1)"');
+
+    Livewire::test(InsightNote::class, [
+        'config' => [
+            'note_style' => 'footer',
+            'label' => 'Source',
+            'body' => 'Calculated live from order records.',
+        ],
+    ])
+        ->assertSee('Source')
+        ->assertSee('Calculated live from order records.');
 });

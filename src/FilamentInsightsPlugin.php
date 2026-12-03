@@ -19,6 +19,13 @@ class FilamentInsightsPlugin implements Plugin
      */
     protected array $widgets = [];
 
+    /**
+     * Pre-made section or page blueprints offered in the Templates gallery.
+     *
+     * @var array<int, array<string, mixed>>
+     */
+    protected array $templates = [];
+
     protected bool|Closure $canManage = true;
 
     protected ?string $currency = null;
@@ -61,6 +68,26 @@ class FilamentInsightsPlugin implements Plugin
     public function getWidgets(): array
     {
         return $this->widgets;
+    }
+
+    /**
+     * Register reusable pre-made dashboard/section templates.
+     *
+     * @param  array<int, array<string, mixed>>  $templates
+     */
+    public function templates(array $templates): static
+    {
+        $this->templates = $templates;
+
+        return $this;
+    }
+
+    /**
+     * @return array<int, array<string, mixed>>
+     */
+    public function getTemplates(): array
+    {
+        return $this->templates;
     }
 
     /**
