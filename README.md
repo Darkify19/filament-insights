@@ -66,22 +66,30 @@ AttendanceInsights::linkAction(),
 - **Section**: organize widgets into titled groups with a short description, optional icon,
   accent color, and optional viewer collapse/expand toggle. Drag widgets freely across sections
   or drop new widgets straight into a section via its `+` button or **Place in section**.
-- **KPI Stat**: count / unique values (`count_distinct`) / sum / average / min / max, optionally
+- **KPI Stat**: count / unique values (`count_distinct`) / count of related records (`related_count`)
+  / sum / average / min / max (across base fields and related models), optionally
   over a rolling window (7–365 days) or calendar period (`Today`, `This week`, `This month`,
   `This year`) with change against the previous period, a trend sparkline, optional icon,
   accent color, and subtitle note.
 - **Chart**: bar, line, pie or doughnut, grouped by hour / day / month / year of a date field, or
-  by a field (top N), with optional accent colors and subtitle notes. Foreign keys show the
+  by a field — including fields on `BelongsTo` / `HasOne` related models (top N), with optional
+  accent colors and subtitle notes. Foreign keys show the
   related record's title, or its name or full name when that resource has none. A key with no
   row there is labeled from another relation on the same model when that id matches. Enums show
   their label.
-- **Table**: ranked summary table grouped by any field (top N) or over time (`@hour` / `@day` /
-  `@month` / `@year`), with formatted numbers or currency, inline `%` share bars, and a total
-  footer row.
+- **Table**: ranked summary table grouped by any base or related field (top N) or over time
+  (`@hour` / `@day` / `@month` / `@year`), with formatted numbers or currency, inline `%` share
+  bars, and a total footer row.
 - **Per-widget filters**: narrow any stat, chart, or table with *"Only include records where..."*
   conditions (`is`, `is not`, `is any of`, `is none of`, `contains`, `>`, `>=`, `<`, `<=`,
   `is empty`, `is not empty`), with automatic dropdown options for enums, booleans, and
-  `BelongsTo` relations.
+  `BelongsTo` relations — on both base columns and 1-hop related models (`BelongsTo`, `HasOne`,
+  `HasMany`, `BelongsToMany`), plus relation existence checks (`has any` / `has none`).
+- **Model relationships**: typed Eloquent relationships (`BelongsTo`, `HasOne`, `HasMany`,
+  `BelongsToMany`) are discovered automatically and organized by model in field dropdowns.
+  `BelongsTo` and `HasOne` fields can be filtered, grouped, and aggregated via deduplicated
+  `LEFT JOIN`s; `HasMany` and `BelongsToMany` support `whereHas` filtering, existence checks,
+  `related_count`, and child numeric aggregates without multiplying parent rows.
 - **Custom widget**: any widget registered with `->widgets()`.
 
 Admins can add widgets from **Add widget** (with quick-start templates and a live plain-English
@@ -99,12 +107,14 @@ bundled [anime.js](https://animejs.com) 4.5 (MIT), imported only on insights pag
 when the viewer's system asks for reduced motion. If the scripts aren't published, the
 dashboard works the same without it.
 
-Only real columns are offered. Hidden and encrypted attributes are excluded, and every
-column name is checked against the table schema before it reaches SQL.
+Only real columns and typed 1-hop Eloquent relationships are offered. Hidden and encrypted
+attributes on both the base model and related models are excluded, and every column or relation
+name is checked against the real schema before it reaches SQL.
 
-Keep a page's personal fields out of the picker with `$excludedColumns`, or override
-`getExcludedColumns()` when it depends on the viewer. A saved widget that reads an
-excluded column is skipped:
+Keep a page's personal fields or sensitive relationships out of the picker with `$excludedColumns`
+(supports base columns, exact `relation.column` dot-paths, and `relation.*` wildcards), or override
+`getExcludedColumns()` when it depends on the viewer. A saved widget that reads an excluded column
+or relation is skipped:
 
 ```php
 class SalnInsights extends InsightsPage
@@ -113,7 +123,7 @@ class SalnInsights extends InsightsPage
 
     protected static ?string $title = 'SALN insights';
 
-    protected static array $excludedColumns = ['spouse', 'spouse_office'];
+    protected static array $excludedColumns = ['spouse', 'spouse_office', 'owner.*'];
 }
 ```
 
