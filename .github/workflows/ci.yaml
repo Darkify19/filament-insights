@@ -19,19 +19,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - filament: '^3.3.53'
+          - filament: '^3.3.59'
             livewire: '^3.5'
             testbench: '^10.0'
-          - filament: '~4.13.2'
+          - filament: '~4.17.1'
             livewire: '^3.6'
             testbench: '^10.0'
-          - filament: '^4.13.2'
+          - filament: '^4.17.1'
             livewire: '^3.6'
             testbench: '^10.0'
-          - filament: '~5.8.2'
+          - filament: '~5.12.1'
             livewire: '^4.0'
             testbench: '^11.0'
-          - filament: '^5.8.2'
+          - filament: '^5.12.1'
             livewire: '^4.0'
             testbench: '^11.0'
 

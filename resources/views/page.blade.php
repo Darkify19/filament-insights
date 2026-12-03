@@ -35,7 +35,14 @@
                 @if ($canManage)
                     <div style="margin-top: 1.25rem; display: inline-flex; flex-wrap: wrap; justify-content: center; gap: 0.6rem">
                         <x-filament::button
+                            icon="heroicon-o-rectangle-stack"
+                            wire:click="mountAction('useTemplate')"
+                        >
+                            Use a template
+                        </x-filament::button>
+                        <x-filament::button
                             icon="heroicon-o-plus"
+                            color="gray"
                             wire:click="mountAction('addWidget')"
                         >
                             Add your first widget
@@ -286,8 +293,10 @@
                         @php
                             $sectionKey = $widget['key'];
                             $itemCount = $sectionCounts[$sectionKey] ?? 0;
+                            $sectionSlug = \Illuminate\Support\Str::slug((string) ($widget['label'] ?? ''));
 
                             $sectionAttrs = new \Illuminate\View\ComponentAttributeBag(array_filter([
+                                'id' => $sectionSlug !== '' ? 'section-'.$sectionSlug : null,
                                 'data-widget-type' => 'section',
                                 'data-section-key' => $sectionKey,
                                 'data-default-collapsed' => ($widget['collapsed'] ?? false) ? 'true' : 'false',
@@ -430,6 +439,7 @@
                                 'data-widget-type' => $widget['type'] ?? 'widget',
                                 'data-span' => (string) $widget['span'],
                                 'data-accent' => $widget['color'] ?? null,
+                                'data-surface' => $widget['surface'] ?? null,
                                 ...($arrangeable ? [
                                     'role' => 'listitem',
                                     'tabindex' => '0',
@@ -447,13 +457,21 @@
                         >
                             @if ($arrangeable)
                                 <div class="fi-insights-toolbar" aria-label="Widget actions">
-                                    <span
-                                        class="fi-insights-grip"
-                                        title="Drag to move (or focus card and press Alt + Arrow keys)"
-                                        aria-hidden="true"
-                                    >
-                                        <x-filament::icon icon="heroicon-o-bars-2" style="width: 0.9rem; height: 0.9rem; flex-shrink: 0" />
-                                    </span>
+                                    <div class="fi-insights-toolbar-meta">
+                                        <span
+                                            class="fi-insights-grip"
+                                            title="Drag to move (or focus card and press Alt + Arrow keys)"
+                                            aria-hidden="true"
+                                        >
+                                            <x-filament::icon icon="heroicon-o-bars-2" style="width: 0.9rem; height: 0.9rem; flex-shrink: 0" />
+                                        </span>
+
+                                        @if (filled($widget['source_label'] ?? null))
+                                            <span class="fi-insights-source-pill" title="Data source: {{ $widget['source_label'] }}">
+                                                {{ $widget['source_label'] }}
+                                            </span>
+                                        @endif
+                                    </div>
 
                                     <div class="fi-insights-toolbar-actions">
                                         <button
@@ -514,6 +532,16 @@
             container-name: fi-insights;
             width: 100%;
             min-width: 0;
+            font-family: inherit;
+        }
+        .fi-insights-wrap button,
+        .fi-insights-wrap input,
+        .fi-insights-wrap select,
+        .fi-insights-wrap textarea {
+            font-family: inherit;
+        }
+        .fi-insights-section[id] {
+            scroll-margin-top: 5.5rem;
         }
         .fi-insights-grid {
             display: grid;
@@ -578,15 +606,75 @@
         }
 
         /* Semantic accent custom properties shared by cards and sections. */
-        [data-accent="primary"] { --fi-insights-accent: #3b82f6; }
-        [data-accent="info"] { --fi-insights-accent: #06b6d4; }
+        [data-accent="primary"] { --fi-insights-accent: var(--primary-500, #229A6D); }
+        [data-accent="info"] { --fi-insights-accent: #0284c7; }
         [data-accent="success"] { --fi-insights-accent: #10b981; }
         [data-accent="warning"] { --fi-insights-accent: #f59e0b; }
         [data-accent="danger"] { --fi-insights-accent: #ef4444; }
         [data-accent="gray"] { --fi-insights-accent: #64748b; }
 
         /* Subtle semantic accent strip hugging the card body when an accent color is chosen. */
-        .fi-insights-card[data-accent] .fi-insights-card-body { border-top: 3px solid var(--fi-insights-accent); }
+        .fi-insights-card[data-accent]:not([data-surface="transparent"]) .fi-insights-card-body { border-top: 3px solid var(--fi-insights-accent); }
+
+        /* Optional card background opacity & transparent surfaces (text and charts remain 100% crisp). */
+        .fi-insights-card[data-surface="translucent"] .fi-insights-card-body .fi-section,
+        .fi-insights-card[data-surface="translucent"] .fi-insights-card-body .fi-wi-stats-overview-stat,
+        .fi-insights-card[data-surface="translucent"] .fi-insights-card-body .fi-ta-ctn {
+            background-color: rgb(255 255 255 / 0.68) !important;
+            backdrop-filter: blur(12px) saturate(130%);
+            -webkit-backdrop-filter: blur(12px) saturate(130%);
+        }
+        .dark .fi-insights-card[data-surface="translucent"] .fi-insights-card-body .fi-section,
+        .dark .fi-insights-card[data-surface="translucent"] .fi-insights-card-body .fi-wi-stats-overview-stat,
+        .dark .fi-insights-card[data-surface="translucent"] .fi-insights-card-body .fi-ta-ctn {
+            background-color: color-mix(in srgb, var(--gray-900, #18181b) 62%, transparent) !important;
+            border-color: rgb(255 255 255 / 0.10) !important;
+        }
+
+        .fi-insights-card[data-surface="frosted"] .fi-insights-card-body .fi-section,
+        .fi-insights-card[data-surface="frosted"] .fi-insights-card-body .fi-wi-stats-overview-stat,
+        .fi-insights-card[data-surface="frosted"] .fi-insights-card-body .fi-ta-ctn {
+            background-color: rgb(255 255 255 / 0.36) !important;
+            border-color: color-mix(in srgb, currentColor 11%, transparent) !important;
+            box-shadow: none !important;
+            backdrop-filter: blur(10px);
+            -webkit-backdrop-filter: blur(10px);
+        }
+        .dark .fi-insights-card[data-surface="frosted"] .fi-insights-card-body .fi-section,
+        .dark .fi-insights-card[data-surface="frosted"] .fi-insights-card-body .fi-wi-stats-overview-stat,
+        .dark .fi-insights-card[data-surface="frosted"] .fi-insights-card-body .fi-ta-ctn {
+            background-color: rgb(255 255 255 / 0.04) !important;
+            border-color: rgb(255 255 255 / 0.08) !important;
+            box-shadow: none !important;
+        }
+
+        .fi-insights-card[data-surface="transparent"] .fi-insights-card-body .fi-section,
+        .fi-insights-card[data-surface="transparent"] .fi-insights-card-body .fi-wi-stats-overview-stat,
+        .fi-insights-card[data-surface="transparent"] .fi-insights-card-body .fi-ta-ctn {
+            background-color: transparent !important;
+            border-color: transparent !important;
+            box-shadow: none !important;
+            --tw-ring-shadow: 0 0 #0000 !important;
+        }
+        .fi-insights-card[data-surface="transparent"] .fi-insights-card-body .fi-section-header {
+            border-bottom-color: color-mix(in srgb, currentColor 10%, transparent);
+        }
+        .fi-insights-card[data-surface="transparent"] .fi-insights-card-body .fi-insights-bd-card {
+            background: rgb(255 255 255 / 0.85);
+            border-color: color-mix(in srgb, currentColor 12%, transparent);
+        }
+        .dark .fi-insights-card[data-surface="transparent"] .fi-insights-card-body .fi-insights-bd-card {
+            background: rgb(255 255 255 / 0.045);
+            border-color: rgb(255 255 255 / 0.10);
+        }
+        .fi-insights-card[data-surface="translucent"] .fi-insights-table thead th,
+        .dark .fi-insights-card[data-surface="translucent"] .fi-insights-table thead th,
+        .fi-insights-card[data-surface="frosted"] .fi-insights-table thead th,
+        .dark .fi-insights-card[data-surface="frosted"] .fi-insights-table thead th,
+        .fi-insights-card[data-surface="transparent"] .fi-insights-table thead th,
+        .dark .fi-insights-card[data-surface="transparent"] .fi-insights-table thead th {
+            background: transparent !important;
+        }
 
         /* Borderless, background-free full-width Section Header */
         .fi-insights-section {
@@ -687,8 +775,8 @@
             transition: opacity 150ms ease, border-color 150ms ease;
         }
         .dark .fi-insights-section-toolbar {
-            background: rgb(15 23 42 / 0.7);
-            border-color: rgb(255 255 255 / 0.12);
+            background: rgb(255 255 255 / 0.04);
+            border-color: rgb(255 255 255 / 0.11);
         }
         .fi-insights-section:hover .fi-insights-section-toolbar,
         .fi-insights-section:focus-within .fi-insights-section-toolbar {
@@ -702,38 +790,45 @@
             transform: rotate(-90deg);
         }
 
-        /* Floating manager toolbar on each card */
+        /* Docked manager bar above each card (never overlaps titles, metrics, or tables) */
         .fi-insights-toolbar {
-            position: absolute;
-            top: 0.5rem;
-            right: 0.6rem;
-            z-index: 10;
-            display: inline-flex;
+            display: flex;
             align-items: center;
-            gap: 0.15rem;
-            padding: 0.2rem 0.3rem;
-            border-radius: 0.5rem;
-            border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
-            background: color-mix(in srgb, Canvas 88%, transparent);
-            backdrop-filter: blur(8px);
-            -webkit-backdrop-filter: blur(8px);
-            box-shadow: 0 2px 10px rgb(0 0 0 / 0.12);
-            opacity: 0.45;
-            transition: opacity 150ms ease, box-shadow 150ms ease;
+            justify-content: space-between;
+            gap: 0.45rem;
+            margin-bottom: 0.4rem;
+            padding: 0.24rem 0.45rem;
+            border-radius: 0.6rem;
+            border: 1px solid color-mix(in srgb, currentColor 11%, transparent);
+            background: color-mix(in srgb, currentColor 3.5%, transparent);
+            opacity: 0.72;
+            transition: opacity 150ms ease, border-color 150ms ease, background-color 150ms ease;
         }
         .dark .fi-insights-toolbar {
-            background: color-mix(in srgb, #0f172a 86%, transparent);
-            border-color: rgb(255 255 255 / 0.14);
+            background: rgb(255 255 255 / 0.04);
+            border-color: rgb(255 255 255 / 0.10);
         }
         .fi-insights-card:hover .fi-insights-toolbar,
         .fi-insights-card:focus-within .fi-insights-toolbar,
         .fi-insights-toolbar:hover {
             opacity: 1;
-            box-shadow: 0 4px 14px rgb(0 0 0 / 0.18);
+            border-color: color-mix(in srgb, currentColor 20%, transparent);
+        }
+        .dark .fi-insights-card:hover .fi-insights-toolbar,
+        .dark .fi-insights-card:focus-within .fi-insights-toolbar,
+        .dark .fi-insights-toolbar:hover {
+            background: rgb(255 255 255 / 0.065);
+            border-color: rgb(255 255 255 / 0.18);
+        }
+        .fi-insights-toolbar-meta {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.25rem;
+            min-width: 0;
         }
         @media (hover: none) {
             .fi-insights-toolbar,
-            .fi-insights-section-toolbar { opacity: 0.92; }
+            .fi-insights-section-toolbar { opacity: 0.94; }
         }
         .fi-insights-grip {
             display: inline-flex;
@@ -744,6 +839,23 @@
             cursor: grab;
         }
         .fi-insights-grip:active { cursor: grabbing; }
+        .fi-insights-source-pill {
+            display: inline-flex;
+            align-items: center;
+            max-width: 9rem;
+            padding: 0.1rem 0.45rem;
+            margin-right: 0.15rem;
+            border-radius: 9999px;
+            font-size: 0.68rem;
+            font-weight: 600;
+            letter-spacing: 0.01em;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            background: color-mix(in srgb, currentColor 8%, transparent);
+            border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+            opacity: 0.8;
+        }
         .fi-insights-toolbar-actions {
             display: inline-flex;
             align-items: center;
@@ -826,6 +938,75 @@
                 .fi-insights-grid { grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 1.5rem; }
                 .fi-insights-card { grid-column: span var(--fi-insights-span) / span var(--fi-insights-span); }
             }
+        }
+
+        /* 3×3 Square Visual Tile Picker for Chart Style inside Builder Modals */
+        .fi-insights-square-tiles {
+            display: grid !important;
+            grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+            gap: 0.65rem !important;
+            margin-top: 0 !important;
+            width: 100%;
+            font-family: inherit;
+        }
+        .fi-insights-template-tiles {
+            grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+        }
+        .fi-insights-type-tiles {
+            grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+        }
+        .fi-insights-type-tiles .fi-btn {
+            min-height: 4.35rem;
+            padding: 0.65rem 0.45rem !important;
+        }
+        @media (max-width: 420px) {
+            .fi-insights-square-tiles,
+            .fi-insights-template-tiles,
+            .fi-insights-type-tiles {
+                grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+            }
+        }
+        .fi-insights-square-tiles .fi-fo-toggle-buttons-btn-ctn {
+            padding-top: 0 !important;
+            margin: 0 !important;
+            width: 100%;
+            display: flex;
+        }
+        .fi-insights-square-tiles .fi-btn {
+            width: 100% !important;
+            min-height: 5.15rem;
+            padding: 0.85rem 0.5rem !important;
+            flex-direction: column !important;
+            align-items: center !important;
+            justify-content: center !important;
+            gap: 0.45rem !important;
+            border-radius: 0.75rem !important;
+            text-align: center;
+            font-size: 0.8rem !important;
+            font-weight: 600 !important;
+            line-height: 1.2 !important;
+            transition: transform 130ms ease, box-shadow 150ms ease, border-color 150ms ease, background-color 150ms ease;
+        }
+        .fi-insights-square-tiles .fi-btn .fi-icon,
+        .fi-insights-square-tiles .fi-btn svg {
+            width: 1.35rem !important;
+            height: 1.35rem !important;
+            margin: 0 !important;
+            flex-shrink: 0;
+        }
+        .fi-insights-square-tiles .fi-btn:hover {
+            transform: translateY(-1px);
+        }
+        .fi-insights-square-tiles .fi-fo-toggle-buttons-input:checked + .fi-btn,
+        .fi-insights-square-tiles .fi-btn[aria-pressed="true"] {
+            box-shadow: 0 6px 16px -4px rgb(0 0 0 / 0.22);
+        }
+        .dark .fi-insights-square-tiles .fi-btn {
+            border-color: rgb(255 255 255 / 0.12);
+        }
+        .dark .fi-insights-square-tiles .fi-fo-toggle-buttons-input:checked + .fi-btn,
+        .dark .fi-insights-square-tiles .fi-btn[aria-pressed="true"] {
+            box-shadow: 0 6px 18px -4px rgb(0 0 0 / 0.55);
         }
     </style>
 </x-filament-panels::page>

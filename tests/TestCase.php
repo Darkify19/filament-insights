@@ -92,7 +92,30 @@ abstract class TestCase extends Orchestra
         Schema::create('customers', function (Blueprint $table): void {
             $table->id();
             $table->string('name');
+            $table->string('tier')->nullable();
+            $table->boolean('is_vip')->default(false);
+            $table->decimal('credit_limit', 10, 2)->default(0);
+            $table->string('secret_note')->nullable();
             $table->timestamps();
+        });
+
+        Schema::create('customer_profiles', function (Blueprint $table): void {
+            $table->id();
+            $table->foreignId('customer_id');
+            $table->string('country')->nullable();
+            $table->timestamps();
+        });
+
+        Schema::create('tags', function (Blueprint $table): void {
+            $table->id();
+            $table->string('name');
+            $table->integer('weight')->default(1);
+            $table->timestamps();
+        });
+
+        Schema::create('order_tag', function (Blueprint $table): void {
+            $table->foreignId('order_id');
+            $table->foreignId('tag_id');
         });
 
         Schema::create('people', function (Blueprint $table): void {

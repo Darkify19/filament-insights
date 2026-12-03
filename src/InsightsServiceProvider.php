@@ -2,7 +2,10 @@
 
 namespace CarlJanzell\FilamentInsights;
 
+use CarlJanzell\FilamentInsights\Widgets\InsightBreakdown;
 use CarlJanzell\FilamentInsights\Widgets\InsightChart;
+use CarlJanzell\FilamentInsights\Widgets\InsightHero;
+use CarlJanzell\FilamentInsights\Widgets\InsightNote;
 use CarlJanzell\FilamentInsights\Widgets\InsightStat;
 use CarlJanzell\FilamentInsights\Widgets\InsightTable;
 use Filament\Support\Assets\Js;
@@ -28,7 +31,10 @@ class InsightsServiceProvider extends ServiceProvider
 
         // Livewire 3 can't resolve a package component by name on the lazy-load request
         // unless it is registered; Livewire 4 doesn't need it but accepts it.
+        Livewire::component(InsightBreakdown::class);
         Livewire::component(InsightChart::class);
+        Livewire::component(InsightHero::class);
+        Livewire::component(InsightNote::class);
         Livewire::component(InsightStat::class);
         Livewire::component(InsightTable::class);
     }

@@ -50,15 +50,16 @@ AttendanceInsights::linkAction(),
 
 ### Plugin methods
 
-Only these three are fluent config. Each returns the plugin, so chain them in `$panel->plugin(...)`.
+Only these four are fluent config. Each returns the plugin, so chain them in `$panel->plugin(...)`.
 
 | Method | Default | Notes |
 |---|---|---|
 | `widgets(array)` | `[]` | Hand-written widget classes admins may place as-is (type `widget`). Each one still needs its own `canView()` to pass. |
-| `canManage(bool\|Closure)` | `true` | Who may edit dashboards: the Edit dashboard action and drag-to-reorder. Viewing is not gated here. The default lets everyone who opens a page edit it, so set this. |
+| `templates(array)` | `[]` | Custom pre-made dashboard/section blueprints offered alongside built-in smart templates in the Templates gallery. |
+| `canManage(bool\|Closure)` | `true` | Who may edit dashboards: the builder actions, templates, and drag-to-reorder. Viewing is not gated here. The default lets everyone who opens a page edit it, so set this. |
 | `currency(?string)` | `null` | ISO 4217 code such as `PHP`. Enables the Money option for sum, average, min and max. Null means no money formatting. |
 
-Other public methods, read-only or static: `make()`, `get()` (the plugin for the current panel, at runtime), `getWidgets()`, `getCurrency()`, `isManageable()` (evaluates `canManage`), `getId()` (`insights`).
+Other public methods, read-only or static: `make()`, `get()` (the plugin for the current panel, at runtime), `getWidgets()`, `getTemplates()`, `getCurrency()`, `isManageable()` (evaluates `canManage`), `getId()` (`insights`).
 
 ### Page members
 
@@ -66,7 +67,7 @@ Other public methods, read-only or static: `make()`, `get()` (the plugin for the
 |---|---|---|
 | `protected static string $resource` | required | The resource whose list query the numbers come from. |
 | `protected static ?string $title` | `{Model} insights` | Page title. |
-| `protected static array $excludedColumns` | `[]` | Columns the page never offers. Widgets that read one are skipped, not deleted. |
+| `protected static array $excludedColumns` | `[]` | Columns or relation patterns (`col`, `relation.column`, `relation.*`) the page never offers. Excluding a `BelongsTo` foreign key also hides that relation's fields. Widgets that read an excluded field are skipped, not deleted. |
 | `static getExcludedColumns(): array` | returns `$excludedColumns` | Override when exclusions depend on the viewer. |
 | `static linkAction(): Action` | "Insights" button | Header action for the list page, linking to this page. |
 
@@ -76,32 +77,35 @@ Each saved widget is one entry in `insight_dashboards.widgets`. Admins build the
 
 | Key | Values | Notes |
 |---|---|---|
-| `type` | `stat`, `chart`, `table`, `section`, `widget` | Anything else is skipped. `widget` takes `widget` (a class from `widgets()`). `section` renders a full-width heading banner grouping the widgets below it until the next `section`. |
-| `label` | string, max 80 | Required. Stat title, chart/table heading, or section title. |
-| `description` | string, max 200 | Optional subtitle/note shown on the stat, chart, table, or section. |
+| `type` | `stat`, `chart`, `table`, `hero`, `note`, `section`, `widget` | Anything else is skipped. `widget` takes `widget` (a class from `widgets()`). `section` renders a full-width heading banner grouping the widgets below it until the next `section`. `hero` renders an editorial hero banner or compact page header (`InsightHero`). `note` renders a sub-header, callout box, or footer/footnote (`InsightNote`). |
+| `label` | string, max 120 | Required (except `note` with `note_style: footer`). Stat title, chart/table heading, hero headline, or section title. |
+| `description` | string, max 260 | Optional subtitle/note shown on the stat, chart, table, hero, or section. |
 | `span` | `3`, `4`, `6`, `8`, `12` | Width on a 12-column grid. Default `6`. Ignored on `section` (always full width). |
-| `aggregate` | `count` (default), `count_distinct`, `sum`, `avg`, `min`, `max` | `count` needs no `column`. `count_distinct` accepts any filterable column. |
-| `column` | numeric or filterable field | Required for every aggregate except `count`. Ids, `*_id` and relations are refused for numeric aggregates. |
+| `surface` | `solid` (default), `translucent`, `frosted`, `transparent` | Optional card background transparency preset; text and charts remain 100% sharp. |
+| `aggregate` | `count` (default), `count_distinct`, `related_count`, `sum`, `avg`, `min`, `max` | `count` needs no `column`. `count_distinct` accepts any base or singular-related filterable column. `related_count` counts child rows of a `HasMany` / `BelongsToMany` relation (`column` = relation name). |
+| `column` | numeric, filterable, `relation.column`, or plural relation name | Required for every aggregate except `count`. Ids, `*_id` and relations are refused for numeric aggregates. Supports 1-hop `BelongsTo` / `HasOne` dot-columns and (for `sum`/`avg`/`min`/`max`) `HasMany` / `BelongsToMany` numeric dot-columns. |
 | `format` | `number` (default), `money` | `money` only applies with `currency()` set and a numeric aggregate (`sum`, `avg`, `min`, `max`). |
-| `chart` | `bar` (default), `line`, `pie`, `doughnut` | Charts only. |
-| `group_by` | `@hour`, `@day`, `@month`, `@year`, or a field | Used by `chart` and `table`. Time buckets need `date_column`. A field gives top N, sized by `limit` (1 to 50, default 10). Dates, text, JSON, binary and decimal fields are not groupable. |
-| `date_column` | date or datetime field | Needed for `range` and time buckets. |
+| `chart` | `bar` (default), `horizontal_bar`, `stacked_bar`, `line`, `area`, `doughnut`, `pie`, `distribution`, `cards` | Charts only. `distribution` and `cards` mount `InsightBreakdown`; the rest mount `InsightChart`. |
+| `stack_by` | groupable column | Stacked bar charts (`chart: stacked_bar`) only. |
+| `table_mode` | `records` (default), `summary` | Tables only. `records` displays searchable, sortable individual records (`columns`, `sort_by`, `sort_direction`, `searchable`); `summary` displays grouped aggregates (`group_by`, `aggregate`, `show_total`). |
+| `group_by` | `@hour`, `@day`, `@month`, `@year`, a column, or a singular `relation.column` | Used by `chart` and `table`. Time buckets need `date_column`. A field gives top N, sized by `limit` (1 to 50, default 10). Dates, text, JSON, binary and decimal fields are not groupable. |
+| `date_column` | date or datetime field (base or singular `relation.column`) | Needed for `range` and time buckets. |
 | `range` | `today`, `7`, `30`, `90`, `365`, `this_week`, `this_month`, `this_year`, or absent | Rolling days or calendar period against `date_column`. Absent means all time. |
 | `color` | `primary`, `info`, `success`, `warning`, `danger`, `gray` | Optional accent color for stats, bar/line charts, tables, and sections. |
 | `icon` | Heroicon name from `InsightStat::ICONS` | Optional icon for stat cards and sections. |
 | `collapsible` | boolean | Sections only. Allows viewers to collapse/expand the widgets under this section. |
 | `collapsed` | boolean | Sections only (when `collapsible` is true). Starts the section collapsed by default. |
-| `show_total` | boolean | Tables only (default `true`). Shows or hides the summary `Total` footer row for `count` and `sum` tables. |
-| `filters` | list of `{column, operator, value?}` | Optional per-widget conditions (`equals`, `not_equals`, `in`, `not_in`, `contains`, `gt`, `gte`, `lt`, `lte`, `is_null`, `is_not_null`). All columns are allowlisted and checked against `$excludedColumns`. |
+| `show_total` | boolean | Tables only (default `true`). Shows or hides the summary `Total` footer row for `count`, `related_count`, and `sum` tables. |
+| `filters` | list of `{column, operator, value?}` | Optional per-widget conditions (`equals`, `not_equals`, `in`, `not_in`, `contains`, `gt`, `gte`, `lt`, `lte`, `is_null`, `is_not_null`). Supports base columns, 1-hop `relation.column` (`LEFT JOIN` for `BelongsTo`/`HasOne`, `whereHas` for `HasMany`/`BelongsToMany`), and `@rel:{relation}` existence checks (`is_not_null` = has any, `is_null` = has none). All specs are allowlisted and checked against `$excludedColumns`. |
 
 Stats also show change against the previous period and a sparkline when `range` is set.
 
 ### Common tasks
 
 - **Add a hand-written widget:** write a normal Filament widget, pass its class to `->widgets([...])`. Admins pick it under Custom widget. Removing it from `widgets()` hides it from dashboards without touching the saved row.
-- **Hide personal fields:** `protected static array $excludedColumns = ['spouse'];`, or override `getExcludedColumns()` per viewer.
+- **Hide personal fields or relations:** `protected static array $excludedColumns = ['spouse', 'owner.*'];`, or override `getExcludedColumns()` per viewer.
 - **Show money:** set `->currency('PHP')` on the plugin, then `format` `money` on sum, average, min or max.
-- **Query the same numbers in code:** `new InsightQuery(AttendanceResource::class, ['spouse'])` from `CarlJanzell\FilamentInsights\Support\InsightQuery`, then `->value($config)` for one number or `->series($config)` for `[$labels, $values]`. Configs use the same keys as above. `->options()` takes `numeric`, `date` or `group` and lists the columns usable for that role.
+- **Query the same numbers in code:** `new InsightQuery(AttendanceResource::class, ['spouse'])` from `CarlJanzell\FilamentInsights\Support\InsightQuery`, then `->value($config)` for one number or `->series($config)` for `[$labels, $values]`. Configs use the same keys as above (including `relation.column`, `@rel:{relation}`, and `related_count`). `->options()` takes `numeric`, `date`, `group`, `filter`, `distinct`, or `related_count` and lists the columns/relations usable for that role; `->groupedOptions()` returns the same options organized by model for optgroup selects.
 - **Link to a dashboard:** `AttendanceInsights::getUrl()`.
 
 @verbatim
