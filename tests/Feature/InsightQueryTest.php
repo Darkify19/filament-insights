@@ -1,8 +1,12 @@
 <?php
 
 use CarlJanzell\FilamentInsights\Support\InsightQuery;
+use CarlJanzell\FilamentInsights\Tests\Fixtures\Filament\CustomerResource;
+use CarlJanzell\FilamentInsights\Tests\Fixtures\Filament\OrderResource;
 use CarlJanzell\FilamentInsights\Tests\Fixtures\Models\Customer;
+use CarlJanzell\FilamentInsights\Tests\Fixtures\Models\CustomerProfile;
 use CarlJanzell\FilamentInsights\Tests\Fixtures\Models\Person;
+use CarlJanzell\FilamentInsights\Tests\Fixtures\Models\Tag;
 use CarlJanzell\FilamentInsights\Tests\Fixtures\Models\User;
 
 it('offers only real, visible columns that suit each role', function () {
@@ -271,4 +275,191 @@ it('shows money in the plugin currency only when a widget asks for it', function
     expect(InsightQuery::currencyFor(['format' => 'money']))->toBe('PHP')
         ->and(InsightQuery::currencyFor(['format' => 'number']))->toBeNull()
         ->and(InsightQuery::currencyFor([]))->toBeNull();
+});
+
+it('discovers 1-hop relationship fields while hiding related hidden columns and exclusions', function () {
+    $orders = new InsightQuery(OrderResource::class, ['channel', 'customer.credit_limit', 'owner.*']);
+    $customers = new InsightQuery(CustomerResource::class);
+
+    expect($orders->options('group'))
+        ->toHaveKeys(['status', 'customer.tier', 'customer.is_vip'])
+        ->not->toHaveKeys(['customer.secret_note', 'owner.email', 'tags.name'])
+        ->and($orders->options('numeric'))
+        ->toHaveKeys(['total', 'tags.weight'])
+        ->not->toHaveKeys(['customer.credit_limit'])
+        ->and($orders->options('filter'))
+        ->toHaveKeys(['customer.tier', 'customer.is_vip', 'tags.name', '@rel:tags'])
+        ->not->toHaveKeys(['customer.secret_note', 'owner.email'])
+        ->and($orders->options('distinct'))
+        ->toHaveKeys(['status', 'customer.tier'])
+        ->not->toHaveKeys(['tags.name', '@rel:tags'])
+        ->and($orders->options('related_count'))
+        ->toBe(['tags' => 'Tags']);
+
+    // Grouped options organize base and related models cleanly for Filament Select optgroups.
+    expect($orders->groupedOptions('group'))->toHaveKeys(['Order', 'Customer (related)'])
+        ->and($orders->groupedOptions('group')['Customer (related)'])->toHaveKey('customer.tier', 'Tier');
+
+    // Excluding a BelongsTo foreign key also hides that relation's dot-columns.
+    $fkExcluded = new InsightQuery(OrderResource::class, ['user_id']);
+    expect($fkExcluded->options('group'))->not->toHaveKey('owner.email')
+        ->and($fkExcluded->excludesWidget(['group_by' => 'owner.email']))->toBeTrue();
+
+    // HasOne and HasMany on CustomerResource.
+    expect($customers->options('group'))->toHaveKeys(['tier', 'profile.country'])
+        ->and($customers->options('related_count'))->toBe(['orders' => 'Orders'])
+        ->and($customers->options('numeric'))->toHaveKeys(['credit_limit', 'orders.total'])
+        ->and($customers->options('filter'))->toHaveKeys(['profile.country', 'orders.status', '@rel:orders']);
+});
+
+it('groups, filters, and aggregates across BelongsTo and HasOne relationships without duplicate joins', function () {
+    $gold = Customer::create(['name' => 'Ada', 'tier' => 'gold', 'is_vip' => true, 'credit_limit' => 1000]);
+    $silver = Customer::create(['name' => 'Lin', 'tier' => 'silver', 'is_vip' => false, 'credit_limit' => 300]);
+    CustomerProfile::create(['customer_id' => $gold->id, 'country' => 'PH']);
+    CustomerProfile::create(['customer_id' => $silver->id, 'country' => 'JP']);
+
+    order(['customer_id' => $gold->id, 'total' => 120, 'status' => 'paid']);
+    order(['customer_id' => $gold->id, 'total' => 80, 'status' => 'pending']);
+    order(['customer_id' => $silver->id, 'total' => 50, 'status' => 'paid']);
+    order(['customer_id' => null, 'total' => 25, 'status' => 'paid']);
+
+    $orders = insights();
+
+    // Group orders by related BelongsTo attribute.
+    expect(array_combine(...$orders->series(['group_by' => 'customer.tier'])))
+        ->toEqual(['gold' => 2.0, 'silver' => 1.0, '(none)' => 1.0]);
+
+    // Filter AND group on the same BelongsTo relation (deduplicated LEFT JOIN).
+    expect(array_combine(...$orders->series([
+        'aggregate' => 'sum',
+        'column' => 'total',
+        'group_by' => 'customer.tier',
+        'filters' => [
+            ['column' => 'customer.is_vip', 'operator' => 'equals', 'value' => '1'],
+        ],
+    ])))->toEqual(['gold' => 200.0]);
+
+    // Aggregate numeric & distinct columns on BelongsTo relation.
+    expect($orders->value(['aggregate' => 'count_distinct', 'column' => 'customer.tier']))->toBe(2.0)
+        ->and($orders->value(['aggregate' => 'max', 'column' => 'customer.credit_limit']))->toBe(1000.0)
+        ->and($orders->filterValueOptions('customer.is_vip'))->toBe(['1' => 'Yes', '0' => 'No'])
+        ->and($orders->filterSummary([
+            'filters' => [['column' => 'customer.is_vip', 'operator' => 'equals', 'value' => '1']],
+        ]))->toBe('Customer → Is Vip is Yes');
+
+    // HasOne grouping & filtering on CustomerResource.
+    $customers = new InsightQuery(CustomerResource::class);
+    expect(array_combine(...$customers->series(['group_by' => 'profile.country'])))
+        ->toEqual(['PH' => 1.0, 'JP' => 1.0])
+        ->and($customers->value([
+            'aggregate' => 'count',
+            'filters' => [['column' => 'profile.country', 'operator' => 'equals', 'value' => 'PH']],
+        ]))->toBe(1.0);
+});
+
+it('filters and aggregates HasMany relationships accurately without multiplying parent rows', function () {
+    $ada = Customer::create(['name' => 'Ada', 'tier' => 'gold']);
+    $grace = Customer::create(['name' => 'Grace', 'tier' => 'gold']);
+    $lin = Customer::create(['name' => 'Lin', 'tier' => 'silver']);
+    Customer::create(['name' => 'Zero', 'tier' => 'silver']); // 0 orders
+
+    // Ada: 3 orders totaling 300 (avg 100). Grace: 1 order of 100. Lin: 1 order of 50.
+    // Overall weighted avg across all 5 orders = 450 / 5 = 90 (not average-of-averages!).
+    order(['customer_id' => $ada->id, 'total' => 100, 'status' => 'paid']);
+    order(['customer_id' => $ada->id, 'total' => 100, 'status' => 'paid']);
+    order(['customer_id' => $ada->id, 'total' => 100, 'status' => 'pending']);
+    order(['customer_id' => $grace->id, 'total' => 100, 'status' => 'paid']);
+    order(['customer_id' => $lin->id, 'total' => 50, 'status' => 'pending']);
+
+    $customers = new InsightQuery(CustomerResource::class);
+
+    // related_count value and grouped series.
+    expect($customers->value(['aggregate' => 'related_count', 'column' => 'orders']))->toBe(5.0)
+        ->and(array_combine(...$customers->series([
+            'aggregate' => 'related_count',
+            'column' => 'orders',
+            'group_by' => 'tier',
+        ])))->toEqual(['gold' => 4.0, 'silver' => 1.0]);
+
+    // Plural numeric aggregates: sum, exact weighted avg, min, max.
+    expect($customers->value(['aggregate' => 'sum', 'column' => 'orders.total']))->toBe(450.0)
+        ->and($customers->value(['aggregate' => 'avg', 'column' => 'orders.total']))->toBe(90.0)
+        ->and($customers->value(['aggregate' => 'min', 'column' => 'orders.total']))->toBe(50.0)
+        ->and($customers->value(['aggregate' => 'max', 'column' => 'orders.total']))->toBe(100.0)
+        ->and(array_combine(...$customers->series([
+            'aggregate' => 'sum',
+            'column' => 'orders.total',
+            'group_by' => 'tier',
+        ])))->toEqual(['gold' => 400.0, 'silver' => 50.0]);
+
+    // whereHas child attribute filter counts each matching parent once (no multiplication).
+    expect($customers->value([
+        'aggregate' => 'count',
+        'filters' => [['column' => 'orders.status', 'operator' => 'equals', 'value' => 'paid']],
+    ]))->toBe(2.0);
+
+    // Relation existence filters (@rel:orders).
+    expect($customers->value([
+        'aggregate' => 'count',
+        'filters' => [['column' => '@rel:orders', 'operator' => 'is_not_null']],
+    ]))->toBe(3.0)
+        ->and($customers->value([
+            'aggregate' => 'count',
+            'filters' => [['column' => '@rel:orders', 'operator' => 'is_null']],
+        ]))->toBe(1.0)
+        ->and($customers->filterSummary([
+            'filters' => [['column' => '@rel:orders', 'operator' => 'is_not_null']],
+        ]))->toBe('Orders has any');
+});
+
+it('filters and aggregates BelongsToMany relationships safely', function () {
+    $urgent = Tag::create(['name' => 'urgent', 'weight' => 10]);
+    $vip = Tag::create(['name' => 'vip', 'weight' => 5]);
+
+    $first = order(['status' => 'paid']);
+    $first->tags()->attach([$urgent->id, $vip->id]);
+
+    $second = order(['status' => 'pending']);
+    $second->tags()->attach([$vip->id]);
+
+    order(['status' => 'pending']); // untagged
+
+    $orders = insights();
+
+    expect($orders->value(['aggregate' => 'related_count', 'column' => 'tags']))->toBe(3.0)
+        ->and($orders->value(['aggregate' => 'sum', 'column' => 'tags.weight']))->toBe(20.0)
+        ->and(array_combine(...$orders->series([
+            'aggregate' => 'related_count',
+            'column' => 'tags',
+            'group_by' => 'status',
+        ])))->toEqual(['Paid' => 2.0, 'Pending' => 1.0])
+        ->and($orders->value([
+            'aggregate' => 'count',
+            'filters' => [['column' => 'tags.name', 'operator' => 'equals', 'value' => 'urgent']],
+        ]))->toBe(1.0)
+        ->and($orders->value([
+            'aggregate' => 'count',
+            'filters' => [['column' => '@rel:tags', 'operator' => 'is_not_null']],
+        ]))->toBe(2.0)
+        ->and($orders->value([
+            'aggregate' => 'count',
+            'filters' => [['column' => '@rel:tags', 'operator' => 'is_null']],
+        ]))->toBe(1.0);
+});
+
+it('refuses disallowed, hidden, injected, or multi-hop relationship specs before SQL', function (array $config) {
+    expect(fn () => insights()->value($config))->toThrow(InvalidArgumentException::class);
+})->with([
+    'hidden related column' => [['aggregate' => 'count', 'filters' => [['column' => 'customer.secret_note', 'operator' => 'is_not_null']]]],
+    'unknown relation' => [['aggregate' => 'count', 'filters' => [['column' => 'ghost.name', 'operator' => 'equals', 'value' => 'x']]]],
+    'multi-hop relation' => [['aggregate' => 'count', 'filters' => [['column' => 'customer.profile.country', 'operator' => 'equals', 'value' => 'PH']]]],
+    'plural count_distinct' => [['aggregate' => 'count_distinct', 'column' => 'tags.name']],
+    'invalid related_count relation' => [['aggregate' => 'related_count', 'column' => 'customer']],
+    'injected related_count' => [['aggregate' => 'related_count', 'column' => 'tags; drop table orders']],
+    'invalid @rel operator' => [['aggregate' => 'count', 'filters' => [['column' => '@rel:tags', 'operator' => 'contains', 'value' => '1']]]],
+    'unknown @rel relation' => [['aggregate' => 'count', 'filters' => [['column' => '@rel:customer', 'operator' => 'is_not_null']]]],
+]);
+
+it('refuses grouping by a plural relationship column', function () {
+    expect(fn () => insights()->series(['group_by' => 'tags.name']))->toThrow(InvalidArgumentException::class);
 });
