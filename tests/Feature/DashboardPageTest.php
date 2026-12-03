@@ -2,10 +2,13 @@
 
 use CarlJanzell\FilamentInsights\InsightsServiceProvider;
 use CarlJanzell\FilamentInsights\Models\InsightDashboard;
+use CarlJanzell\FilamentInsights\Support\InsightQuery;
 use CarlJanzell\FilamentInsights\Tests\Fixtures\Filament\OrderInsights;
 use CarlJanzell\FilamentInsights\Tests\Fixtures\Filament\OrderResource;
 use CarlJanzell\FilamentInsights\Tests\Fixtures\Filament\OrdersOverview;
 use CarlJanzell\FilamentInsights\Widgets\InsightChart;
+use CarlJanzell\FilamentInsights\Widgets\InsightHero;
+use CarlJanzell\FilamentInsights\Widgets\InsightNote;
 use CarlJanzell\FilamentInsights\Widgets\InsightStat;
 use CarlJanzell\FilamentInsights\Widgets\InsightTable;
 use Filament\Support\Facades\FilamentAsset;
@@ -337,6 +340,7 @@ it('lets managers add sections, place widgets inside them, reorder across sectio
     Livewire::test(OrderInsights::class)
         ->callAction('addWidget', data: [
             'type' => 'table',
+            'table_mode' => 'summary',
             'label' => 'Orders by Status',
             'span' => 6,
             'aggregate' => 'count',
@@ -461,4 +465,108 @@ it('groups widgets into boxed section blocks and lets managers move widgets betw
         ->assertHasNoActionErrors();
 
     expect(savedLabels())->toBe(['Revenue', 'Overview', 'Ungrouped Stat', 'Details']);
+});
+
+it('lets managers build and save widgets using related model fields and rejects hidden related fields', function () {
+    signIn();
+
+    Livewire::test(OrderInsights::class)
+        ->callAction('addWidget', data: [
+            'type' => 'table',
+            'table_mode' => 'summary',
+            'label' => 'VIP Orders by Customer Tier',
+            'span' => 6,
+            'aggregate' => 'related_count',
+            'column' => 'tags',
+            'group_by' => 'customer.tier',
+            'limit' => 10,
+            'filters' => [
+                ['column' => 'customer.is_vip', 'operator' => 'equals', 'value_select' => '1'],
+                ['column' => '@rel:tags', 'operator' => 'is_not_null'],
+            ],
+        ])
+        ->assertHasNoActionErrors();
+
+    $saved = InsightDashboard::query()->value('widgets');
+    expect($saved)->toHaveCount(1)
+        ->and($saved[0])->toMatchArray([
+            'type' => 'table',
+            'table_mode' => 'summary',
+            'label' => 'VIP Orders by Customer Tier',
+            'aggregate' => 'related_count',
+            'column' => 'tags',
+            'group_by' => 'customer.tier',
+            'filters' => [
+                ['column' => 'customer.is_vip', 'operator' => 'equals', 'value' => '1'],
+                ['column' => '@rel:tags', 'operator' => 'is_not_null'],
+            ],
+        ]);
+
+    // Hidden column on a related model is rejected by form validation.
+    Livewire::test(OrderInsights::class)
+        ->callAction('addWidget', data: [
+            'type' => 'table',
+            'table_mode' => 'summary',
+            'label' => 'Leaked Secret',
+            'span' => 6,
+            'aggregate' => 'count',
+            'group_by' => 'customer.secret_note',
+        ])
+        ->assertHasActionErrors(['group_by']);
+});
+
+it('matches exact, wildcard, and existence specs in matchesExcluded', function () {
+    expect(InsightQuery::matchesExcluded(
+        ['group_by' => 'customer.tier'],
+        ['customer.tier'],
+    ))->toBeTrue()
+        ->and(InsightQuery::matchesExcluded(
+            ['filters' => [['column' => 'owner.email', 'operator' => 'is_not_null']]],
+            ['owner.*'],
+        ))->toBeTrue()
+        ->and(InsightQuery::matchesExcluded(
+            ['filters' => [['column' => '@rel:tags', 'operator' => 'is_not_null']]],
+            ['tags.*'],
+        ))->toBeTrue()
+        ->and(InsightQuery::matchesExcluded(
+            ['aggregate' => 'related_count', 'column' => 'tags'],
+            ['tags.*'],
+        ))->toBeTrue()
+        ->and(InsightQuery::matchesExcluded(
+            ['group_by' => 'customer.tier'],
+            ['owner.*'],
+        ))->toBeFalse();
+});
+
+it('applies built-in templates and mounts editorial hero, note, and surface configs', function () {
+    signIn(true);
+    order(['status' => 'paid', 'total' => 100]);
+
+    Livewire::test(OrderInsights::class)
+        ->callAction('useTemplate', data: [
+            'template' => 'observatory',
+            'mode' => 'replace',
+        ])
+        ->assertHasNoActionErrors();
+
+    $saved = InsightDashboard::query()->value('widgets');
+    expect($saved[0]['type'])->toBe('hero')
+        ->and($saved[1]['type'])->toBe('section')
+        ->and(end($saved)['type'])->toBe('note');
+
+    $mounts = Livewire::test(OrderInsights::class)->instance()->getDashboardMounts();
+    expect($mounts[0]['class'])->toBe(InsightHero::class)
+        ->and($mounts[0]['surface'])->toBe('transparent')
+        ->and(end($mounts)['class'])->toBe(InsightNote::class);
+
+    $beforeAppend = count($saved);
+
+    Livewire::test(OrderInsights::class)
+        ->callAction('useTemplate', data: [
+            'template' => 'snapshot_section',
+            'mode' => 'append',
+        ])
+        ->assertHasNoActionErrors();
+
+    expect(count(InsightDashboard::query()->value('widgets')))->toBeGreaterThan($beforeAppend);
 });
