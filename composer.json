@@ -24,7 +24,7 @@
     },
     "require": {
         "php": "^8.2",
-        "filament/filament": "^3.3.53|^4.13.2|^5.8.2"
+        "filament/filament": "^3.3.59|^4.17.1|^5.12.1"
     },
     "require-dev": {
         "laravel/pint": "^1.27",
