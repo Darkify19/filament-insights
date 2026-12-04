@@ -13,6 +13,7 @@ use CarlJanzell\FilamentInsights\Widgets\InsightChart;
 use CarlJanzell\FilamentInsights\Widgets\InsightHero;
 use CarlJanzell\FilamentInsights\Widgets\InsightStat;
 use CarlJanzell\FilamentInsights\Widgets\InsightTable;
+use Livewire\Features\SupportTesting\Testable;
 use Livewire\Livewire;
 
 it('keeps legacy flat-list dashboards backward compatible and hides the tab bar from viewers', function () {
@@ -453,16 +454,33 @@ it('groups Add widget, Add section, and Templates into a single header action gr
         ->assertActionExists('useTemplate')
         ->assertActionDoesNotExist('importExport');
 
-    $page->mountAction('addWidget')
-        ->assertMountedActionModalSeeHtml('fi-insights-tile-desc')
-        ->assertMountedActionModalSee('Single headline metric with icon and period comparison')
-        ->assertMountedActionModalSee('Bars, lines, donuts, breakdowns, and metric cards');
+    $hasModalMacro = Testable::hasMacro('assertMountedActionModalSeeHtml');
 
-    Livewire::test(OrderInsights::class)
-        ->mountAction('useTemplate')
-        ->assertMountedActionModalSeeHtml('fi-insights-tile-desc')
-        ->assertMountedActionModalSee('Widgets added:')
-        ->assertMountedActionModalSee('Hero Banner');
+    $addWidgetModal = $page->mountAction('addWidget');
+    if ($hasModalMacro) {
+        $addWidgetModal
+            ->assertMountedActionModalSeeHtml('fi-insights-tile-desc')
+            ->assertMountedActionModalSee('Single headline metric with icon and period comparison')
+            ->assertMountedActionModalSee('Bars, lines, donuts, breakdowns, and metric cards');
+    } else {
+        $addWidgetModal
+            ->assertSeeHtml('fi-insights-tile-desc')
+            ->assertSee('Single headline metric with icon and period comparison')
+            ->assertSee('Bars, lines, donuts, breakdowns, and metric cards');
+    }
+
+    $templateModal = Livewire::test(OrderInsights::class)->mountAction('useTemplate');
+    if ($hasModalMacro) {
+        $templateModal
+            ->assertMountedActionModalSeeHtml('fi-insights-tile-desc')
+            ->assertMountedActionModalSee('Widgets added:')
+            ->assertMountedActionModalSee('Hero Banner');
+    } else {
+        $templateModal
+            ->assertSeeHtml('fi-insights-tile-desc')
+            ->assertSee('Widgets added:')
+            ->assertSee('Hero Banner');
+    }
 });
 
 it('enforces canViewTab access hook for viewers while allowing managers to edit all tabs', function () {
