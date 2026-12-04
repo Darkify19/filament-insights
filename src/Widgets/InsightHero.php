@@ -19,6 +19,13 @@ class InsightHero extends Widget
         'header' => 'Compact Header',
     ];
 
+    public const SIZES = [
+        'sm' => 'Compact',
+        'md' => 'Default',
+        'lg' => 'Large',
+        'xl' => 'Display',
+    ];
+
     /** Semantic accent => [light hex, dark hex]. */
     protected const ACCENTS = [
         'primary' => ['var(--primary-600, #1F6E50)', 'var(--primary-400, #34D399)'],
@@ -41,6 +48,13 @@ class InsightHero extends Widget
         $variant = (string) ($this->config['variant'] ?? 'banner');
 
         return array_key_exists($variant, self::VARIANTS) ? $variant : 'banner';
+    }
+
+    public function size(): string
+    {
+        $size = (string) ($this->config['size'] ?? 'md');
+
+        return array_key_exists($size, self::SIZES) ? $size : 'md';
     }
 
     // Overridden as a method rather than declaring `$view`: Filament 3 declares `$view` static, 4 and 5 don't.
@@ -127,6 +141,7 @@ class InsightHero extends Widget
 
         return [
             'variant' => $variant,
+            'size' => $this->size(),
             'eyebrow' => $eyebrow,
             'headlineHtml' => $this->formatHeadline($title, $highlight),
             'description' => $description,
@@ -172,7 +187,12 @@ class InsightHero extends Widget
             return null;
         }
 
-        if (str_starts_with($url, '#') || str_starts_with($url, '/')) {
+        if (str_starts_with($url, '#')) {
+            return $url;
+        }
+
+        // Allow app-relative paths, but explicitly reject protocol-relative URLs (`//evil.com` or `/\evil.com`).
+        if (str_starts_with($url, '/') && ! str_starts_with($url, '//') && ! str_starts_with($url, '/\\')) {
             return $url;
         }
 

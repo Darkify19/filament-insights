@@ -312,3 +312,12 @@ it('renders editorial hero banners and note blocks with safe URL sanitization', 
         ->assertSee('Source')
         ->assertSee('Calculated live from order records.');
 });
+
+it('blocks protocol-relative URLs in InsightHero::sanitizeUrl while allowing safe links', function () {
+    expect(InsightHero::sanitizeUrl('#section-overview'))->toBe('#section-overview')
+        ->and(InsightHero::sanitizeUrl('/admin/orders'))->toBe('/admin/orders')
+        ->and(InsightHero::sanitizeUrl('https://example.com/reports'))->toBe('https://example.com/reports')
+        ->and(InsightHero::sanitizeUrl('//evil.com/phish'))->toBeNull()
+        ->and(InsightHero::sanitizeUrl('/\\evil.com/phish'))->toBeNull()
+        ->and(InsightHero::sanitizeUrl('javascript:alert(1)'))->toBeNull();
+});

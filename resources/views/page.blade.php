@@ -1,8 +1,17 @@
 <x-filament-panels::page>
     @php
+        $visibleTabs = $this->visibleDashboardTabs();
+        $activeTabId = $this->resolveActiveTabId();
+        $activeTabMeta = $this->activeDashboardTab();
+        $tabSurface = $this->dashboardTabSurface();
+        $hasExplicitTabs = $this->hasExplicitTabs();
+        $showDateFilter = (bool) ($activeTabMeta['show_date_filter'] ?? false);
+        $activePeriodKey = $showDateFilter ? $this->resolveActivePeriod() : '';
+        $globalPeriods = \CarlJanzell\FilamentInsights\Pages\InsightsPage::GLOBAL_PERIODS;
         $widgets = $this->getDashboardMounts();
         $canManage = \CarlJanzell\FilamentInsights\FilamentInsightsPlugin::get()->isManageable();
         $arrangeable = $canManage && ! $this->previewing;
+        $showTabsBar = count($visibleTabs) > 1 || $arrangeable;
         $spans = \CarlJanzell\FilamentInsights\Pages\InsightsPage::SPANS;
         $spanOrder = array_keys($spans);
 
@@ -19,6 +28,137 @@
         }
     @endphp
 
+    @if ($showTabsBar)
+        <div class="fi-insights-tabs-header">
+            <div
+                class="fi-insights-tabs-bar"
+                data-surface="{{ $tabSurface }}"
+                role="tablist"
+                aria-label="Dashboard tabs"
+            >
+                <div class="fi-insights-tabs-list">
+                    @foreach ($visibleTabs as $tab)
+                        @php
+                            $isTabActive = $tab['id'] === $activeTabId;
+                        @endphp
+                        <div
+                            class="fi-insights-tab-pill {{ $isTabActive ? 'is-active' : '' }}"
+                            wire:key="tab-pill-{{ $tab['id'] }}"
+                        >
+                            <button
+                                type="button"
+                                role="tab"
+                                class="fi-insights-tab-btn"
+                                aria-selected="{{ $isTabActive ? 'true' : 'false' }}"
+                                wire:click="selectTab({{ \Illuminate\Support\Js::from($tab['id']) }})"
+                            >
+                                @if (filled($tab['icon'] ?? null))
+                                    <x-filament::icon :icon="$tab['icon']" class="fi-insights-tab-icon" />
+                                @endif
+                                <span class="fi-insights-tab-label">{{ $tab['label'] }}</span>
+                                @if ($arrangeable)
+                                    <span class="fi-insights-tab-count" title="{{ $tab['widget_count'] }} {{ $tab['widget_count'] === 1 ? 'widget' : 'widgets' }}">
+                                        {{ $tab['widget_count'] }}
+                                    </span>
+                                @endif
+                            </button>
+
+                            @if ($arrangeable && $isTabActive)
+                                <div class="fi-insights-tab-actions" aria-label="Tab actions">
+                                    <button
+                                        type="button"
+                                        class="fi-insights-tab-action-btn"
+                                        title="Edit tab"
+                                        aria-label="Edit {{ $tab['label'] }} tab"
+                                        wire:click="mountAction('editTab', {{ \Illuminate\Support\Js::from(['tab_id' => $tab['id']]) }})"
+                                    >
+                                        <x-filament::icon icon="heroicon-o-pencil-square" style="width: 0.85rem; height: 0.85rem" />
+                                    </button>
+
+                                    @if (($tab['widget_count'] ?? 0) > 0)
+                                        <button
+                                            type="button"
+                                            class="fi-insights-tab-action-btn"
+                                            title="Save tab as reusable template"
+                                            aria-label="Save {{ $tab['label'] }} tab as template"
+                                            wire:click="mountAction('saveTabAsTemplate', {{ \Illuminate\Support\Js::from(['tab_id' => $tab['id']]) }})"
+                                        >
+                                            <x-filament::icon icon="heroicon-o-bookmark-square" style="width: 0.85rem; height: 0.85rem" />
+                                        </button>
+                                    @endif
+
+                                    <button
+                                        type="button"
+                                        class="fi-insights-tab-action-btn"
+                                        title="Duplicate tab"
+                                        aria-label="Duplicate {{ $tab['label'] }} tab"
+                                        wire:click="duplicateTab({{ \Illuminate\Support\Js::from($tab['id']) }})"
+                                    >
+                                        <x-filament::icon icon="heroicon-o-document-duplicate" style="width: 0.85rem; height: 0.85rem" />
+                                    </button>
+
+                                    @if (count($visibleTabs) > 1)
+                                        <button
+                                            type="button"
+                                            class="fi-insights-tab-action-btn fi-insights-tool-danger"
+                                            title="Delete tab"
+                                            aria-label="Delete {{ $tab['label'] }} tab"
+                                            wire:click="mountAction('deleteTab', {{ \Illuminate\Support\Js::from(['tab_id' => $tab['id']]) }})"
+                                        >
+                                            <x-filament::icon icon="heroicon-o-trash" style="width: 0.85rem; height: 0.85rem" />
+                                        </button>
+                                    @endif
+                                </div>
+                            @endif
+                        </div>
+                    @endforeach
+                </div>
+
+                @if ($arrangeable)
+                    <button
+                        type="button"
+                        class="fi-insights-tab-add"
+                        wire:click="mountAction('addTab')"
+                        title="Create a new tab (blank or from a template)"
+                    >
+                        <x-filament::icon icon="heroicon-o-plus" style="width: 0.9rem; height: 0.9rem" />
+                        <span>New tab</span>
+                    </button>
+                @endif
+            </div>
+
+            @if (filled($activeTabMeta['description'] ?? null))
+                <p class="fi-insights-tab-subtitle">{{ $activeTabMeta['description'] }}</p>
+            @endif
+        </div>
+    @endif
+
+    @if ($showDateFilter)
+        <div class="fi-insights-period-bar" role="group" aria-label="Date range filter">
+            <span class="fi-insights-period-label">
+                <x-filament::icon icon="heroicon-o-calendar-days" style="width: 0.9rem; height: 0.9rem" />
+                <span>Period</span>
+            </span>
+            <div class="fi-insights-period-pills">
+                @foreach ($globalPeriods as $periodVal => $periodLabel)
+                    <button
+                        type="button"
+                        class="fi-insights-period-btn {{ $activePeriodKey === (string) $periodVal ? 'is-active' : '' }}"
+                        wire:click="selectPeriod({{ \Illuminate\Support\Js::from((string) $periodVal) }})"
+                    >
+                        {{ $periodLabel }}
+                    </button>
+                @endforeach
+            </div>
+        </div>
+    @endif
+
+    <div
+        class="fi-insights-tab-panel"
+        wire:key="insights-tab-{{ $activeTabId }}"
+        role="tabpanel"
+        aria-label="{{ $activeTabMeta['label'] }}"
+    >
     @if (blank($widgets))
         <x-filament::section>
             <div style="padding: 2.5rem 1rem; text-align: center">
@@ -26,13 +166,17 @@
                     icon="heroicon-o-presentation-chart-line"
                     style="width: 2.75rem; height: 2.75rem; margin: 0 auto 0.85rem; opacity: 0.55"
                 />
-                <p style="font-weight: 600; font-size: 1.05rem">No widgets yet</p>
+                <p style="font-weight: 600; font-size: 1.05rem">
+                    {{ (count($visibleTabs) > 1 || $hasExplicitTabs)
+                        ? 'No widgets in "'.$activeTabMeta['label'].'" yet'
+                        : 'No widgets yet' }}
+                </p>
                 <p style="margin-top: 0.35rem; font-size: 0.875rem; opacity: 0.72; max-width: 28rem; margin-inline: auto">
-                    {{ $canManage
+                    {{ $arrangeable
                         ? 'Build your dashboard with sections, KPI counters, charts, summary tables, or custom widgets.'
                         : 'Nothing has been added to this dashboard yet.' }}
                 </p>
-                @if ($canManage)
+                @if ($arrangeable)
                     <div style="margin-top: 1.25rem; display: inline-flex; flex-wrap: wrap; justify-content: center; gap: 0.6rem">
                         <x-filament::button
                             icon="heroicon-o-rectangle-stack"
@@ -95,11 +239,13 @@
                         this.seedCollapsed()
                         this.syncSections()
 
-                        new MutationObserver(() => {
+                        grid._destroyed = false
+                        grid._gridObserver = new MutationObserver(() => {
                             if (grid._draggingSection) return
                             this.seedCollapsed()
                             this.syncSections()
-                        }).observe(grid, { childList: true })
+                        })
+                        grid._gridObserver.observe(grid, { childList: true })
 
                         window.filamentInsightsMotion ??= matchMedia('(prefers-reduced-motion: reduce)').matches
                             ? Promise.resolve(null)
@@ -107,13 +253,19 @@
                                 .then(([anime, motion]) => motion.default(anime), () => null)
 
                         // Too late for an entrance once the CSS fallback may already have shown the widgets.
-                        window.filamentInsightsMotion.then((motion) => motion
-                            ? motion.watch(grid, performance.now() - started < 1200)
-                            : grid.classList.remove('fi-insights-pending'))
+                        window.filamentInsightsMotion.then((motion) => {
+                            if (grid._destroyed) return
+                            if (motion) {
+                                grid._motionCleanup = motion.watch(grid, performance.now() - started < 1200)
+                            } else {
+                                grid.classList.remove('fi-insights-pending')
+                            }
+                        })
 
                         if (! grid.hasAttribute('x-sortable')) return
 
                         this.$nextTick(() => {
+                            if (grid._destroyed || ! grid.sortable) return
                             const filamentOnEnd = grid.sortable.option('onEnd')
 
                             Object.entries({
@@ -142,7 +294,10 @@
                                     const ownChildren = grid._sectionSnapshot?.map?.get(evt.dragged) ?? []
                                     if (ownChildren.includes(related)) return false
 
-                                    const next = related.nextElementSibling
+                                    let next = related.nextElementSibling
+                                    while (next && next.hasAttribute('data-section-end')) {
+                                        next = next.nextElementSibling
+                                    }
                                     const isEndOfSection = ! next || next.dataset.widgetType === 'section'
 
                                     return isEndOfSection ? 1 : false
@@ -157,6 +312,17 @@
                                 },
                             }).forEach(([option, value]) => grid.sortable.option(option, value))
                         })
+                    },
+                    destroy() {
+                        const grid = this.$refs.grid
+                        if (! grid) return
+                        grid._destroyed = true
+                        grid._gridObserver?.disconnect()
+                        grid._gridObserver = null
+                        if (typeof grid._motionCleanup === 'function') {
+                            grid._motionCleanup()
+                            grid._motionCleanup = null
+                        }
                     },
                     seedCollapsed() {
                         ;[...this.$refs.grid.children].forEach((el) => {
@@ -175,11 +341,19 @@
                         let current = null
                         let hidden = false
                         const nextCounts = {}
+                        const lastElBySection = new Map()
+                        const endMarkers = new Map()
 
                         ;[...this.$refs.grid.children].forEach((el) => {
+                            if (el.hasAttribute('data-section-end')) {
+                                endMarkers.set(el.dataset.sectionEnd, el)
+                                return
+                            }
+
                             if (el.dataset.widgetType === 'section') {
                                 current = el.dataset.sectionKey
                                 nextCounts[current] = 0
+                                lastElBySection.set(current, el)
                                 hidden = Boolean(this.collapsed[current])
                                 el.classList.remove('fi-insights-section-hidden')
                                 return
@@ -187,9 +361,21 @@
 
                             if (current !== null) {
                                 nextCounts[current] = (nextCounts[current] ?? 0) + 1
+                                lastElBySection.set(current, el)
                             }
 
                             el.classList.toggle('fi-insights-section-hidden', hidden)
+                        })
+
+                        endMarkers.forEach((endEl, secKey) => {
+                            const lastEl = lastElBySection.get(secKey)
+                            if (! lastEl) return
+                            if (lastEl.nextElementSibling !== endEl) {
+                                lastEl.after(endEl)
+                            }
+                            const isCollapsed = Boolean(this.collapsed[secKey])
+                            const hasBottomLine = endEl.dataset.divider === 'bottom' || endEl.dataset.divider === 'both'
+                            endEl.classList.toggle('fi-insights-section-hidden', isCollapsed && ! hasBottomLine)
                         })
 
                         this.counts = nextCounts
@@ -210,6 +396,7 @@
                         let current = null
 
                         ;[...grid.children].forEach((el) => {
+                            if (el.hasAttribute('data-section-end')) return
                             if (el.dataset.widgetType === 'section') {
                                 current = el
                                 map.set(el, [])
@@ -268,9 +455,13 @@
                         if (! event.altKey || ! step || item.parentElement !== grid || ! item.hasAttribute('x-sortable-handle')) return
                         event.preventDefault()
 
-                        const to = step < 0 ? item.previousElementSibling : item.nextElementSibling
+                        let to = step < 0 ? item.previousElementSibling : item.nextElementSibling
+                        while (to && to.hasAttribute('data-section-end')) {
+                            to = step < 0 ? to.previousElementSibling : to.nextElementSibling
+                        }
                         if (! to) return
 
+                        if (! grid?.sortable) return
                         grid.sortable.captureAnimationState()
                         to[step < 0 ? 'before' : 'after'](item)
                         grid.sortable.animateAll()
@@ -280,7 +471,7 @@
                         this.save()
                     },
                     save() {
-                        const keys = this.$refs.grid.sortable.toArray()
+                        const keys = (this.$refs.grid?.sortable?.toArray?.() ?? []).filter(Boolean)
                         if (keys.length > 0) {
                             this.$wire.reorderWidgets(keys)
                         }
@@ -288,19 +479,51 @@
                 }"
                 {{ $gridArrangement }}
             >
+                @php
+                    $seenSectionSlugs = [];
+                    $openSection = null;
+                    $needsSectionFooter = static fn (?array $sec): bool => $sec !== null
+                        && (in_array($sec['divider'] ?? null, ['bottom', 'both'], true)
+                            || in_array($sec['vpadding'] ?? null, ['spacious', 'xl'], true));
+                @endphp
                 @foreach ($widgets as $widget)
                     @if (($widget['type'] ?? null) === 'section')
+                        @if ($needsSectionFooter($openSection))
+                            <div
+                                class="fi-insights-section-end"
+                                wire:key="section-end-{{ $openSection['key'] }}"
+                                data-section-end="{{ $openSection['key'] }}"
+                                @if (filled($openSection['color'] ?? null)) data-accent="{{ $openSection['color'] }}" @endif
+                                @if (filled($openSection['align'] ?? null)) data-align="{{ $openSection['align'] }}" @endif
+                                @if (filled($openSection['divider'] ?? null)) data-divider="{{ $openSection['divider'] }}" @endif
+                                @if (filled($openSection['divider_weight'] ?? null)) data-divider-weight="{{ $openSection['divider_weight'] }}" @endif
+                                @if (filled($openSection['vpadding'] ?? null)) data-vpadding="{{ $openSection['vpadding'] }}" @endif
+                                aria-hidden="true"
+                            ></div>
+                        @endif
                         @php
+                            $openSection = $widget;
                             $sectionKey = $widget['key'];
                             $itemCount = $sectionCounts[$sectionKey] ?? 0;
                             $sectionSlug = \Illuminate\Support\Str::slug((string) ($widget['label'] ?? ''));
+                            $sectionHtmlId = null;
+                            if ($sectionSlug !== '') {
+                                $seenSectionSlugs[$sectionSlug] = ($seenSectionSlugs[$sectionSlug] ?? 0) + 1;
+                                $sectionHtmlId = $seenSectionSlugs[$sectionSlug] === 1
+                                    ? 'section-'.$sectionSlug
+                                    : 'section-'.$sectionSlug.'-'.$seenSectionSlugs[$sectionSlug];
+                            }
 
                             $sectionAttrs = new \Illuminate\View\ComponentAttributeBag(array_filter([
-                                'id' => $sectionSlug !== '' ? 'section-'.$sectionSlug : null,
+                                'id' => $sectionHtmlId,
                                 'data-widget-type' => 'section',
                                 'data-section-key' => $sectionKey,
                                 'data-default-collapsed' => ($widget['collapsed'] ?? false) ? 'true' : 'false',
                                 'data-accent' => $widget['color'] ?? null,
+                                'data-align' => $widget['align'] ?? null,
+                                'data-vpadding' => $widget['vpadding'] ?? null,
+                                'data-divider' => $widget['divider'] ?? null,
+                                'data-divider-weight' => $widget['divider_weight'] ?? null,
                                 ...($arrangeable ? [
                                     'role' => 'listitem',
                                     'tabindex' => '0',
@@ -440,6 +663,13 @@
                                 'data-span' => (string) $widget['span'],
                                 'data-accent' => $widget['color'] ?? null,
                                 'data-surface' => $widget['surface'] ?? null,
+                                'data-padding' => $widget['padding'] ?? null,
+                                'data-vpadding' => $widget['vpadding'] ?? null,
+                                'data-height' => $widget['height'] ?? null,
+                                'data-border' => $widget['border'] ?? null,
+                                'data-radius' => $widget['radius'] ?? null,
+                                'data-align' => $widget['align'] ?? null,
+                                'data-valign' => $widget['valign'] ?? null,
                                 ...($arrangeable ? [
                                     'role' => 'listitem',
                                     'tabindex' => '0',
@@ -517,16 +747,286 @@
                             @endif
 
                             <div class="fi-insights-card-body">
-                                @livewire($widget['class'], $widget['props'], key($widget['key']))
+                                @php
+                                    $periodSegment = in_array($widget['type'] ?? null, ['stat', 'chart', 'table'], true)
+                                        ? ($activePeriodKey !== '' ? $activePeriodKey : 'default')
+                                        : 'static';
+                                @endphp
+                                @livewire($widget['class'], $widget['props'], key($activeTabId.'-'.$periodSegment.'-'.$widget['key']))
                             </div>
                         </div>
                     @endif
                 @endforeach
+                @if ($needsSectionFooter($openSection))
+                    <div
+                        class="fi-insights-section-end"
+                        wire:key="section-end-{{ $openSection['key'] }}"
+                        data-section-end="{{ $openSection['key'] }}"
+                        @if (filled($openSection['color'] ?? null)) data-accent="{{ $openSection['color'] }}" @endif
+                        @if (filled($openSection['align'] ?? null)) data-align="{{ $openSection['align'] }}" @endif
+                        @if (filled($openSection['divider'] ?? null)) data-divider="{{ $openSection['divider'] }}" @endif
+                        @if (filled($openSection['divider_weight'] ?? null)) data-divider-weight="{{ $openSection['divider_weight'] }}" @endif
+                        @if (filled($openSection['vpadding'] ?? null)) data-vpadding="{{ $openSection['vpadding'] }}" @endif
+                        aria-hidden="true"
+                    ></div>
+                @endif
             </div>
         </div>
     @endif
+    </div>
 
     <style>
+        /* Top Dashboard Tabs Bar (Virtual Sub-Pages) */
+        .fi-insights-tabs-header {
+            margin-bottom: 1.15rem;
+            font-family: inherit;
+        }
+        .fi-insights-tabs-header button {
+            font-family: inherit;
+        }
+        .fi-insights-tabs-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 0.5rem;
+            padding: 0.3rem;
+            border-radius: 0.85rem;
+            background: color-mix(in srgb, currentColor 5%, transparent);
+            border: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+            overflow-x: auto;
+            scrollbar-width: thin;
+        }
+        .dark .fi-insights-tabs-bar {
+            background: rgb(255 255 255 / 0.04);
+            border-color: rgb(255 255 255 / 0.10);
+        }
+        .fi-insights-tabs-bar[data-surface="solid"] {
+            background: #ffffff;
+            border-color: rgb(0 0 0 / 0.09);
+            box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
+        }
+        .dark .fi-insights-tabs-bar[data-surface="solid"] {
+            background: var(--gray-900, #18181b);
+            border-color: rgb(255 255 255 / 0.12);
+            box-shadow: none;
+        }
+        .fi-insights-tabs-bar[data-surface="translucent"] {
+            background: rgb(255 255 255 / 0.68);
+            border-color: color-mix(in srgb, currentColor 11%, transparent);
+            backdrop-filter: blur(12px) saturate(130%);
+            -webkit-backdrop-filter: blur(12px) saturate(130%);
+        }
+        .dark .fi-insights-tabs-bar[data-surface="translucent"] {
+            background: color-mix(in srgb, var(--gray-900, #18181b) 62%, transparent);
+            border-color: rgb(255 255 255 / 0.10);
+        }
+        .fi-insights-tabs-bar[data-surface="transparent"] {
+            background: transparent;
+            border-color: transparent;
+            box-shadow: none;
+            padding-inline: 0;
+        }
+        .dark .fi-insights-tabs-bar[data-surface="transparent"] {
+            background: transparent;
+            border-color: transparent;
+        }
+        .fi-insights-tabs-list {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.25rem;
+            min-width: 0;
+            flex-shrink: 0;
+        }
+        .fi-insights-tab-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.15rem;
+            border-radius: 0.625rem;
+            border: 1px solid transparent;
+            transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+        }
+        .fi-insights-tab-pill:not(.is-active):hover {
+            background: color-mix(in srgb, currentColor 6%, transparent);
+        }
+        .fi-insights-tab-pill.is-active {
+            background: #ffffff;
+            border-color: rgb(0 0 0 / 0.08);
+            box-shadow: 0 1px 3px rgb(0 0 0 / 0.08), 0 1px 2px rgb(0 0 0 / 0.04);
+        }
+        .dark .fi-insights-tab-pill.is-active {
+            background: rgb(255 255 255 / 0.10);
+            border-color: rgb(255 255 255 / 0.16);
+            box-shadow: 0 2px 6px rgb(0 0 0 / 0.35);
+        }
+        .fi-insights-tab-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.42rem;
+            padding: 0.45rem 0.78rem;
+            border: 0;
+            border-radius: 0.55rem;
+            background: transparent;
+            color: inherit;
+            font-size: 0.84rem;
+            font-weight: 600;
+            line-height: 1.2;
+            white-space: nowrap;
+            cursor: pointer;
+            opacity: 0.72;
+            transition: opacity 120ms ease;
+        }
+        .fi-insights-tab-pill.is-active .fi-insights-tab-btn,
+        .fi-insights-tab-btn:hover,
+        .fi-insights-tab-btn:focus-visible {
+            opacity: 1;
+            outline: none;
+        }
+        .fi-insights-tab-btn:focus-visible {
+            box-shadow: 0 0 0 2px var(--primary-500, #229A6D);
+        }
+        .fi-insights-tab-icon {
+            width: 0.98rem;
+            height: 0.98rem;
+            flex-shrink: 0;
+            opacity: 0.85;
+        }
+        .fi-insights-tab-count {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            min-width: 1.25rem;
+            height: 1.15rem;
+            padding: 0 0.35rem;
+            border-radius: 9999px;
+            font-size: 0.68rem;
+            font-weight: 700;
+            background: color-mix(in srgb, currentColor 9%, transparent);
+            opacity: 0.78;
+        }
+        .fi-insights-tab-actions {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.1rem;
+            padding-right: 0.32rem;
+            margin-left: -0.2rem;
+        }
+        .fi-insights-tab-action-btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 1.45rem;
+            height: 1.45rem;
+            border: 0;
+            border-radius: 0.375rem;
+            background: transparent;
+            color: inherit;
+            cursor: pointer;
+            opacity: 0.6;
+            transition: background-color 120ms ease, color 120ms ease, opacity 120ms ease;
+        }
+        .fi-insights-tab-action-btn:hover,
+        .fi-insights-tab-action-btn:focus-visible {
+            opacity: 1;
+            background: color-mix(in srgb, currentColor 11%, transparent);
+            outline: none;
+        }
+        .fi-insights-tab-add {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.35rem;
+            padding: 0.42rem 0.75rem;
+            border-radius: 0.625rem;
+            border: 1px dashed color-mix(in srgb, currentColor 24%, transparent);
+            background: transparent;
+            color: inherit;
+            font-size: 0.8rem;
+            font-weight: 600;
+            white-space: nowrap;
+            cursor: pointer;
+            opacity: 0.78;
+            flex-shrink: 0;
+            transition: opacity 120ms ease, background-color 120ms ease, border-color 120ms ease;
+        }
+        .fi-insights-tab-add:hover,
+        .fi-insights-tab-add:focus-visible {
+            opacity: 1;
+            background: color-mix(in srgb, currentColor 7%, transparent);
+            border-style: solid;
+            border-color: color-mix(in srgb, currentColor 28%, transparent);
+            outline: none;
+        }
+        .fi-insights-tab-subtitle {
+            margin: 0.45rem 0.25rem 0;
+            font-size: 0.84rem;
+            line-height: 1.4;
+            opacity: 0.72;
+        }
+        .fi-insights-period-bar {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 0.5rem 0.75rem;
+            margin-bottom: 1rem;
+            font-family: inherit;
+        }
+        .fi-insights-period-bar button {
+            font-family: inherit;
+        }
+        .fi-insights-period-label {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.35rem;
+            font-size: 0.76rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            opacity: 0.65;
+        }
+        .fi-insights-period-pills {
+            display: inline-flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 0.25rem;
+            padding: 0.2rem;
+            border-radius: 0.65rem;
+            background: color-mix(in srgb, currentColor 5%, transparent);
+            border: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+        }
+        .dark .fi-insights-period-pills {
+            background: rgb(255 255 255 / 0.04);
+            border-color: rgb(255 255 255 / 0.10);
+        }
+        .fi-insights-period-btn {
+            padding: 0.28rem 0.62rem;
+            border: 0;
+            border-radius: 0.48rem;
+            background: transparent;
+            color: inherit;
+            font-size: 0.78rem;
+            font-weight: 600;
+            cursor: pointer;
+            opacity: 0.72;
+            transition: background-color 120ms ease, opacity 120ms ease, box-shadow 120ms ease;
+        }
+        .fi-insights-period-btn:hover,
+        .fi-insights-period-btn:focus-visible {
+            opacity: 1;
+            outline: none;
+        }
+        .fi-insights-period-btn.is-active {
+            opacity: 1;
+            background: #ffffff;
+            box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
+        }
+        .dark .fi-insights-period-btn.is-active {
+            background: rgb(255 255 255 / 0.12);
+            box-shadow: 0 1px 4px rgb(0 0 0 / 0.35);
+        }
+        .fi-insights-tab-panel {
+            width: 100%;
+            min-width: 0;
+        }
+
         .fi-insights-wrap {
             container-type: inline-size;
             container-name: fi-insights;
@@ -544,10 +1044,11 @@
             scroll-margin-top: 5.5rem;
         }
         .fi-insights-grid {
+            --fi-insights-grid-gap: 1.25rem;
             display: grid;
-            gap: 1.25rem;
+            gap: var(--fi-insights-grid-gap);
             grid-template-columns: minmax(0, 1fr);
-            align-items: start;
+            align-items: stretch;
         }
         .fi-insights-section-hidden,
         .fi-insights-section-dragged-own {
@@ -565,21 +1066,28 @@
         }
         .fi-insights-card {
             position: relative;
+            display: flex;
+            flex-direction: column;
             min-width: 0;
             max-width: 100%;
         }
         .fi-insights-card-body {
+            flex: 1 1 auto;
+            display: flex;
+            flex-direction: column;
             min-width: 0;
             max-width: 100%;
             width: 100%;
             border-radius: 0.75rem;
         }
-        /* Keep Chart.js canvases and Livewire roots constrained inside their grid track. */
+        /* Keep Chart.js canvases and Livewire roots constrained & equal-height across side-by-side cards. */
         .fi-insights-card-body > *,
+        .fi-insights-card-body .fi-wi-widget,
         .fi-insights-card-body .fi-wi-chart,
         .fi-insights-card-body .fi-section {
             min-width: 0;
             max-width: 100%;
+            height: 100%;
         }
         .fi-insights-card-body .fi-wi-chart-canvas-ctn,
         .fi-insights-card-body .fi-section-content {
@@ -613,8 +1121,24 @@
         [data-accent="danger"] { --fi-insights-accent: #ef4444; }
         [data-accent="gray"] { --fi-insights-accent: #64748b; }
 
-        /* Subtle semantic accent strip hugging the card body when an accent color is chosen. */
-        .fi-insights-card[data-accent]:not([data-surface="transparent"]) .fi-insights-card-body { border-top: 3px solid var(--fi-insights-accent); }
+        /* Subtle semantic accent strip clipped cleanly inside the card when an accent color is chosen (unless overridden by Borderless or Accent Left). */
+        .fi-insights-card[data-accent]:not([data-surface="transparent"]):not([data-border="none"]):not([data-border="accent_left"]) .fi-insights-card-body .fi-section,
+        .fi-insights-card[data-accent]:not([data-surface="transparent"]):not([data-border="none"]):not([data-border="accent_left"]) .fi-insights-card-body .fi-wi-stats-overview-stat {
+            position: relative;
+            overflow: hidden;
+        }
+        .fi-insights-card[data-accent]:not([data-surface="transparent"]):not([data-border="none"]):not([data-border="accent_left"]) .fi-insights-card-body .fi-section::before,
+        .fi-insights-card[data-accent]:not([data-surface="transparent"]):not([data-border="none"]):not([data-border="accent_left"]) .fi-insights-card-body .fi-wi-stats-overview-stat::before {
+            content: '';
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            height: 3px;
+            background: var(--fi-insights-accent);
+            pointer-events: none;
+            z-index: 1;
+        }
 
         /* Optional card background opacity & transparent surfaces (text and charts remain 100% crisp). */
         .fi-insights-card[data-surface="translucent"] .fi-insights-card-body .fi-section,
@@ -656,8 +1180,390 @@
             box-shadow: none !important;
             --tw-ring-shadow: 0 0 #0000 !important;
         }
-        .fi-insights-card[data-surface="transparent"] .fi-insights-card-body .fi-section-header {
-            border-bottom-color: color-mix(in srgb, currentColor 10%, transparent);
+        .fi-insights-card .fi-insights-card-body .fi-section-header {
+            border-bottom: 0 !important;
+        }
+        .fi-insights-card .fi-insights-card-body .fi-section-content-ctn {
+            border-top: 0 !important;
+        }
+
+        /* Optional widget-container padding presets (None / Compact / Default / Spacious).
+           Applies strictly to the outer widget shell (never alters inner data cards, rows, or cell padding). */
+        .fi-insights-card[data-padding="none"] .fi-insights-card-body .fi-section-header {
+            padding: 0 0 0.75rem 0 !important;
+        }
+        .fi-insights-card[data-padding="none"] .fi-insights-card-body .fi-section-content {
+            padding: 0 !important;
+        }
+        .fi-insights-card[data-padding="none"] .fi-insights-card-body .fi-wi-stats-overview-stat {
+            padding: 0.55rem 0.7rem !important;
+        }
+        .fi-insights-card[data-padding="none"][data-surface="transparent"] .fi-insights-card-body .fi-wi-stats-overview-stat {
+            padding: 0 !important;
+        }
+        .fi-insights-card[data-padding="none"] .fi-insights-card-body .fi-insights-hero-shell,
+        .fi-insights-card[data-padding="none"] .fi-insights-card-body .fi-insights-hero--header,
+        .fi-insights-card[data-padding="none"] .fi-insights-card-body .fi-insights-note-shell,
+        .fi-insights-card[data-padding="none"] .fi-insights-card-body .fi-insights-note--subheader,
+        .fi-insights-card[data-padding="none"] .fi-insights-card-body .fi-insights-note--callout,
+        .fi-insights-card[data-padding="none"] .fi-insights-card-body .fi-insights-note--footer {
+            padding: 0 !important;
+        }
+
+        .fi-insights-card[data-padding="compact"] .fi-insights-card-body .fi-section-header {
+            padding: 0.75rem 1rem 0.5rem !important;
+        }
+        .fi-insights-card[data-padding="compact"] .fi-insights-card-body .fi-section-content {
+            padding: 0.5rem 1rem 0.85rem !important;
+        }
+        .fi-insights-card[data-padding="compact"] .fi-insights-card-body .fi-wi-insights-table .fi-section-content {
+            padding: 0 !important;
+        }
+        .fi-insights-card[data-padding="compact"] .fi-insights-card-body .fi-wi-stats-overview-stat {
+            padding: 0.85rem 1rem !important;
+        }
+        .fi-insights-card[data-padding="compact"] .fi-insights-card-body .fi-insights-hero-shell {
+            padding: 0.9rem 1.05rem !important;
+        }
+        .fi-insights-card[data-padding="compact"] .fi-insights-card-body .fi-insights-hero--header {
+            padding: 0.35rem 0.15rem !important;
+        }
+        .fi-insights-card[data-padding="compact"] .fi-insights-card-body .fi-insights-note-shell {
+            padding: 0.7rem 0.9rem !important;
+        }
+
+        .fi-insights-card[data-padding="spacious"] .fi-insights-card-body .fi-section-header {
+            padding: 1.75rem 2rem 0.85rem !important;
+        }
+        .fi-insights-card[data-padding="spacious"] .fi-insights-card-body .fi-section-content {
+            padding: 0.85rem 2rem 1.85rem !important;
+        }
+        .fi-insights-card[data-padding="spacious"] .fi-insights-card-body .fi-wi-insights-table .fi-section-content {
+            padding: 0 1.25rem 1.25rem !important;
+        }
+        .fi-insights-card[data-padding="spacious"] .fi-insights-card-body .fi-wi-stats-overview-stat {
+            padding: 1.85rem 2rem !important;
+        }
+        .fi-insights-card[data-padding="spacious"] .fi-insights-card-body .fi-insights-hero-shell {
+            padding: 2.35rem 2.5rem !important;
+        }
+        .fi-insights-card[data-padding="spacious"] .fi-insights-card-body .fi-insights-hero--header {
+            padding: 1.25rem 0.5rem !important;
+        }
+        .fi-insights-card[data-padding="spacious"] .fi-insights-card-body .fi-insights-note-shell {
+            padding: 1.6rem 1.85rem !important;
+        }
+
+        /* Optional horizontal divider lines above the section header and below the section's children. */
+        .fi-insights-section[data-divider-weight="medium"],
+        .fi-insights-section-end[data-divider-weight="medium"] {
+            --fi-section-line-size: 2px;
+            --fi-section-line-alpha: 26%;
+            --fi-section-line-dark-alpha: 24%;
+        }
+        .fi-insights-section[data-divider-weight="bold"],
+        .fi-insights-section-end[data-divider-weight="bold"] {
+            --fi-section-line-size: 3px;
+            --fi-section-line-alpha: 38%;
+            --fi-section-line-dark-alpha: 36%;
+        }
+        .fi-insights-section[data-divider-weight="heavy"],
+        .fi-insights-section-end[data-divider-weight="heavy"] {
+            --fi-section-line-size: 4px;
+            --fi-section-line-alpha: 54%;
+            --fi-section-line-dark-alpha: 50%;
+        }
+
+        .fi-insights-section[data-divider="top"],
+        .fi-insights-section[data-divider="both"] {
+            position: relative;
+            padding-top: 1.5rem;
+        }
+        .fi-insights-section[data-divider="top"]::before,
+        .fi-insights-section[data-divider="both"]::before {
+            content: '';
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            height: var(--fi-section-line-size, 1px);
+            background: color-mix(in srgb, var(--fi-insights-accent, currentColor) var(--fi-section-line-alpha, 18%), transparent);
+            pointer-events: none;
+        }
+        .dark .fi-insights-section[data-divider="top"]::before,
+        .dark .fi-insights-section[data-divider="both"]::before {
+            background: color-mix(in srgb, var(--fi-insights-accent, #ffffff) var(--fi-section-line-dark-alpha, 16%), transparent);
+        }
+        .fi-insights-section-end {
+            position: relative;
+            grid-column: 1 / -1 !important;
+            min-width: 0;
+            height: auto;
+            margin: calc(var(--fi-insights-grid-gap, 1.25rem) * -1) 0 0;
+            padding: 0;
+            border-radius: 0 !important;
+            box-shadow: none !important;
+            pointer-events: none;
+        }
+        .fi-insights-grid.is-dragging-section > .fi-insights-section-end {
+            display: none !important;
+        }
+        .fi-insights-section-end[data-divider="bottom"],
+        .fi-insights-section-end[data-divider="both"] {
+            padding-top: 1.5rem;
+        }
+        .fi-insights-section-end[data-divider="bottom"]::after,
+        .fi-insights-section-end[data-divider="both"]::after {
+            content: '';
+            display: block;
+            width: 100%;
+            height: var(--fi-section-line-size, 1px);
+            background: color-mix(in srgb, var(--fi-insights-accent, currentColor) var(--fi-section-line-alpha, 18%), transparent);
+        }
+        .dark .fi-insights-section-end[data-divider="bottom"]::after,
+        .dark .fi-insights-section-end[data-divider="both"]::after {
+            background: color-mix(in srgb, var(--fi-insights-accent, #ffffff) var(--fi-section-line-dark-alpha, 16%), transparent);
+        }
+
+        /* Optional vertical-only padding presets (top & bottom only — never alters horizontal width). */
+        .fi-insights-card[data-vpadding="none"] {
+            padding-block: 0;
+        }
+        .fi-insights-card[data-vpadding="compact"] {
+            padding-block: 0.45rem;
+        }
+        .fi-insights-card[data-vpadding="spacious"] {
+            padding-block: 1.35rem;
+        }
+        .fi-insights-card[data-vpadding="xl"] {
+            padding-block: 2.35rem;
+        }
+        .fi-insights-section[data-vpadding="none"] {
+            padding-top: 0;
+            padding-bottom: 0;
+        }
+        .fi-insights-section[data-vpadding="none"][data-divider="top"],
+        .fi-insights-section[data-vpadding="none"][data-divider="both"] {
+            padding-top: 0.75rem;
+        }
+        .fi-insights-section-end[data-vpadding="none"][data-divider="bottom"],
+        .fi-insights-section-end[data-vpadding="none"][data-divider="both"] {
+            padding-top: 0.75rem;
+        }
+        .fi-insights-section[data-vpadding="none"]:not(:first-child) {
+            margin-top: 0;
+        }
+        .fi-insights-section[data-vpadding="compact"] {
+            padding-top: 0.25rem;
+            padding-bottom: 0.2rem;
+        }
+        .fi-insights-section[data-vpadding="compact"][data-divider="top"],
+        .fi-insights-section[data-vpadding="compact"][data-divider="both"] {
+            padding-top: 1rem;
+        }
+        .fi-insights-section-end[data-vpadding="compact"][data-divider="bottom"],
+        .fi-insights-section-end[data-vpadding="compact"][data-divider="both"] {
+            padding-top: 1rem;
+        }
+        .fi-insights-section[data-vpadding="compact"]:not(:first-child) {
+            margin-top: 0.5rem;
+        }
+        .fi-insights-section[data-vpadding="spacious"] {
+            padding-top: 2rem;
+        }
+        .fi-insights-section[data-vpadding="spacious"]:not(:first-child) {
+            margin-top: 1.5rem;
+        }
+        .fi-insights-section-end[data-vpadding="spacious"] {
+            padding-top: 2rem;
+        }
+        .fi-insights-section[data-vpadding="xl"] {
+            padding-top: 3rem;
+        }
+        .fi-insights-section[data-vpadding="xl"]:not(:first-child) {
+            margin-top: 2rem;
+        }
+        .fi-insights-section-end[data-vpadding="xl"] {
+            padding-top: 3rem;
+        }
+
+        /* Optional card border / chrome presets (Borderless / Accent Left / Accent Top). */
+        .fi-insights-card[data-border="none"] .fi-insights-card-body .fi-section,
+        .fi-insights-card[data-border="none"] .fi-insights-card-body .fi-wi-stats-overview-stat,
+        .fi-insights-card[data-border="none"] .fi-insights-card-body .fi-ta-ctn {
+            border-color: transparent !important;
+            box-shadow: none !important;
+            --tw-ring-shadow: 0 0 #0000 !important;
+        }
+        .fi-insights-card[data-border="accent_left"] .fi-insights-card-body .fi-section,
+        .fi-insights-card[data-border="accent_left"] .fi-insights-card-body .fi-wi-stats-overview-stat,
+        .fi-insights-card[data-border="accent_top"] .fi-insights-card-body .fi-section,
+        .fi-insights-card[data-border="accent_top"] .fi-insights-card-body .fi-wi-stats-overview-stat {
+            position: relative;
+            overflow: hidden;
+        }
+        .fi-insights-card[data-border="accent_left"] .fi-insights-card-body .fi-section::before,
+        .fi-insights-card[data-border="accent_left"] .fi-insights-card-body .fi-wi-stats-overview-stat::before {
+            content: '';
+            position: absolute;
+            top: 0;
+            bottom: 0;
+            left: 0;
+            width: 4px;
+            background: var(--fi-insights-accent, var(--primary-500, #229A6D));
+            pointer-events: none;
+            z-index: 1;
+        }
+        .fi-insights-card[data-border="accent_top"] .fi-insights-card-body .fi-section::before,
+        .fi-insights-card[data-border="accent_top"] .fi-insights-card-body .fi-wi-stats-overview-stat::before {
+            content: '';
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            height: 3px;
+            background: var(--fi-insights-accent, var(--primary-500, #229A6D));
+            pointer-events: none;
+            z-index: 1;
+        }
+
+        /* Optional corner radius presets (Sharp / Extra Soft). */
+        .fi-insights-card[data-radius="sharp"] .fi-insights-card-body,
+        .fi-insights-card[data-radius="sharp"] .fi-insights-card-body .fi-section,
+        .fi-insights-card[data-radius="sharp"] .fi-insights-card-body .fi-wi-stats-overview-stat,
+        .fi-insights-card[data-radius="sharp"] .fi-insights-card-body .fi-insights-hero-shell,
+        .fi-insights-card[data-radius="sharp"] .fi-insights-card-body .fi-insights-note-shell {
+            border-radius: 0.25rem !important;
+        }
+        .fi-insights-card[data-radius="soft"] .fi-insights-card-body,
+        .fi-insights-card[data-radius="soft"] .fi-insights-card-body .fi-section,
+        .fi-insights-card[data-radius="soft"] .fi-insights-card-body .fi-wi-stats-overview-stat,
+        .fi-insights-card[data-radius="soft"] .fi-insights-card-body .fi-insights-hero-shell,
+        .fi-insights-card[data-radius="soft"] .fi-insights-card-body .fi-insights-note-shell {
+            border-radius: 1.35rem !important;
+        }
+
+        /* Optional table height presets (Compact scrollable / Tall). */
+        .fi-insights-card[data-height="compact"] .fi-insights-table-scroll {
+            max-height: 240px;
+            overflow-y: auto;
+        }
+        .fi-insights-card[data-height="tall"] .fi-insights-table-scroll {
+            min-height: 380px;
+            max-height: 540px;
+        }
+
+        /* Flex height propagation so equal-height cards support clean vertical alignment. */
+        .fi-insights-card-body .fi-section {
+            display: flex;
+            flex-direction: column;
+        }
+        .fi-insights-card-body .fi-section-content-ctn {
+            flex: 1 1 auto;
+            display: flex;
+            flex-direction: column;
+        }
+        .fi-insights-card-body .fi-wi-stats-overview-stats-ctn {
+            height: 100%;
+        }
+        .fi-insights-card-body .fi-wi-stats-overview-stat {
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+        }
+
+        /* Optional horizontal alignment (Left / Center / Right) for sections and all widgets. */
+        .fi-insights-section[data-align="center"] .fi-insights-section-main {
+            justify-content: center;
+            text-align: center;
+        }
+        .fi-insights-section[data-align="center"] .fi-insights-section-title-row {
+            justify-content: center;
+        }
+        .fi-insights-section[data-align="right"] .fi-insights-section-main {
+            justify-content: flex-end;
+            text-align: right;
+        }
+        .fi-insights-section[data-align="right"] .fi-insights-section-title-row {
+            justify-content: flex-end;
+        }
+
+        .fi-insights-card[data-align="center"] .fi-insights-hero-copy,
+        .fi-insights-card[data-align="center"] .fi-insights-note-shell,
+        .fi-insights-card[data-align="center"] .fi-wi-stats-overview-stat,
+        .fi-insights-card[data-align="center"] .fi-section-header-text-ctn,
+        .fi-insights-card[data-align="center"] .fi-insights-chart-footer,
+        .fi-insights-card[data-align="center"] .fi-insights-bd-card {
+            text-align: center;
+        }
+        .fi-insights-card[data-align="center"] .fi-insights-hero-desc,
+        .fi-insights-card[data-align="center"] .fi-insights-note-sub-body {
+            margin-inline: auto;
+        }
+        .fi-insights-card[data-align="center"] .fi-insights-hero-metrics,
+        .fi-insights-card[data-align="center"] .fi-insights-note-callout-row,
+        .fi-insights-card[data-align="center"] .fi-insights-note-footer-row,
+        .fi-insights-card[data-align="center"] .fi-wi-stats-overview-stat-label-ctn,
+        .fi-insights-card[data-align="center"] .fi-wi-stats-overview-stat-description,
+        .fi-insights-card[data-align="center"] .fi-section-header-content,
+        .fi-insights-card[data-align="center"] .fi-insights-chart-legend,
+        .fi-insights-card[data-align="center"] .fi-insights-bd-footer,
+        .fi-insights-card[data-align="center"] .fi-insights-bd-card-head,
+        .fi-insights-card[data-align="center"] .fi-insights-table-toolbar {
+            justify-content: center;
+        }
+
+        .fi-insights-card[data-align="right"] .fi-insights-hero-copy,
+        .fi-insights-card[data-align="right"] .fi-insights-note-shell,
+        .fi-insights-card[data-align="right"] .fi-wi-stats-overview-stat,
+        .fi-insights-card[data-align="right"] .fi-section-header-text-ctn,
+        .fi-insights-card[data-align="right"] .fi-insights-chart-footer,
+        .fi-insights-card[data-align="right"] .fi-insights-bd-card {
+            text-align: right;
+        }
+        .fi-insights-card[data-align="right"] .fi-insights-hero-desc,
+        .fi-insights-card[data-align="right"] .fi-insights-note-sub-body {
+            margin-left: auto;
+            margin-right: 0;
+        }
+        .fi-insights-card[data-align="right"] .fi-insights-hero-metrics,
+        .fi-insights-card[data-align="right"] .fi-insights-note-callout-row,
+        .fi-insights-card[data-align="right"] .fi-insights-note-footer-row,
+        .fi-insights-card[data-align="right"] .fi-wi-stats-overview-stat-label-ctn,
+        .fi-insights-card[data-align="right"] .fi-wi-stats-overview-stat-description,
+        .fi-insights-card[data-align="right"] .fi-section-header-content,
+        .fi-insights-card[data-align="right"] .fi-insights-chart-legend,
+        .fi-insights-card[data-align="right"] .fi-insights-bd-footer,
+        .fi-insights-card[data-align="right"] .fi-insights-bd-card-head,
+        .fi-insights-card[data-align="right"] .fi-insights-table-toolbar {
+            justify-content: flex-end;
+        }
+
+        /* Optional vertical alignment (Top / Middle / Bottom) inside equal-height rows. */
+        .fi-insights-card[data-valign="center"] .fi-wi-stats-overview-stat,
+        .fi-insights-card[data-valign="center"] .fi-insights-hero-shell,
+        .fi-insights-card[data-valign="center"] .fi-insights-note-shell,
+        .fi-insights-card[data-valign="center"] .fi-section-content-ctn {
+            justify-content: center;
+        }
+        .fi-insights-card[data-valign="center"][data-surface="transparent"] .fi-section {
+            justify-content: center;
+        }
+        .fi-insights-card[data-valign="center"][data-surface="transparent"] .fi-section-content-ctn {
+            flex: 0 1 auto;
+        }
+
+        .fi-insights-card[data-valign="bottom"] .fi-wi-stats-overview-stat,
+        .fi-insights-card[data-valign="bottom"] .fi-insights-hero-shell,
+        .fi-insights-card[data-valign="bottom"] .fi-insights-note-shell,
+        .fi-insights-card[data-valign="bottom"] .fi-section-content-ctn {
+            justify-content: flex-end;
+        }
+        .fi-insights-card[data-valign="bottom"][data-surface="transparent"] .fi-section {
+            justify-content: flex-end;
+        }
+        .fi-insights-card[data-valign="bottom"][data-surface="transparent"] .fi-section-content-ctn {
+            flex: 0 1 auto;
         }
         .fi-insights-card[data-surface="transparent"] .fi-insights-card-body .fi-insights-bd-card {
             background: rgb(255 255 255 / 0.85);
@@ -909,7 +1815,7 @@
         }
 
         /* Container-aware responsive grid: adapts to the actual dashboard pane width (accounting for sidebar). */
-        @container fi-insights (min-width: 560px) and (max-width: 899px) {
+        @container fi-insights (min-width: 560px) and (max-width: 819px) {
             .fi-insights-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
             .fi-insights-card[data-span="3"],
             .fi-insights-card[data-span="4"] { grid-column: span 3 / span 3; }
@@ -918,16 +1824,16 @@
             .fi-insights-card[data-span="12"] { grid-column: 1 / -1; }
         }
 
-        @container fi-insights (min-width: 900px) and (max-width: 1159px) {
-            .fi-insights-grid { grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 1.5rem; }
+        @container fi-insights (min-width: 820px) and (max-width: 959px) {
+            .fi-insights-grid { --fi-insights-grid-gap: 1.5rem; grid-template-columns: repeat(12, minmax(0, 1fr)); }
             .fi-insights-card { grid-column: span var(--fi-insights-span) / span var(--fi-insights-span); }
             /* Keep ¼ cards comfortable (3-across) until the pane is wide enough for 4-across. */
             .fi-insights-card[data-span="3"] { grid-column: span 4 / span 4; }
             .fi-insights-card[data-span="12"] { grid-column: 1 / -1; }
         }
 
-        @container fi-insights (min-width: 1160px) {
-            .fi-insights-grid { grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 1.5rem; }
+        @container fi-insights (min-width: 960px) {
+            .fi-insights-grid { --fi-insights-grid-gap: 1.5rem; grid-template-columns: repeat(12, minmax(0, 1fr)); }
             .fi-insights-card { grid-column: span var(--fi-insights-span) / span var(--fi-insights-span); }
             .fi-insights-card[data-span="12"] { grid-column: 1 / -1; }
         }
@@ -935,7 +1841,7 @@
         /* Graceful fallback for older browsers without CSS Container Queries. */
         @supports not (container-type: inline-size) {
             @media (min-width: 1024px) {
-                .fi-insights-grid { grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 1.5rem; }
+                .fi-insights-grid { --fi-insights-grid-gap: 1.5rem; grid-template-columns: repeat(12, minmax(0, 1fr)); }
                 .fi-insights-card { grid-column: span var(--fi-insights-span) / span var(--fi-insights-span); }
             }
         }

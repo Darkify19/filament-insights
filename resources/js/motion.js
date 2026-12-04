@@ -98,7 +98,7 @@ export default ({ animate, spring, stagger, utils }) => {
 
         // Stats load lazily, so count each one up as it arrives.
         grid.querySelectorAll(STAT_VALUE).forEach(countUp)
-        new MutationObserver((mutations) => mutations.forEach(({ addedNodes }) => addedNodes.forEach((node) => {
+        const observer = new MutationObserver((mutations) => mutations.forEach(({ addedNodes }) => addedNodes.forEach((node) => {
             if (node.nodeType !== Node.ELEMENT_NODE) {
                 return
             }
@@ -108,7 +108,8 @@ export default ({ animate, spring, stagger, utils }) => {
             }
 
             node.querySelectorAll(STAT_VALUE).forEach(countUp)
-        }))).observe(grid, { childList: true, subtree: true })
+        })))
+        observer.observe(grid, { childList: true, subtree: true })
 
         // SortableJS events. A plain click fires choose and unchoose; a drag adds start and end.
         let dragged = false
@@ -136,6 +137,8 @@ export default ({ animate, spring, stagger, utils }) => {
         }))
 
         grid.addEventListener('end', ({ item, oldIndex, newIndex }) => oldIndex !== newIndex && land(item))
+
+        return () => observer.disconnect()
     }
 
     return { watch, land }

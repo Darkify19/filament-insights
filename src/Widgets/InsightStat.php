@@ -99,19 +99,24 @@ class InsightStat extends StatsOverviewWidget
             $stat->description($description);
         }
 
-        return [
-            $stat
-                ->descriptionIcon(match (true) {
-                    $change > 0 => 'heroicon-m-arrow-trending-up',
-                    $change < 0 => 'heroicon-m-arrow-trending-down',
-                    default => null,
-                })
-                ->color($color ?? match (true) {
-                    $change > 0 => 'success',
-                    $change < 0 => 'danger',
-                    default => 'gray',
-                })
-                ->chart($trend),
-        ];
+        $hasSparklineData = array_filter($trend, static fn (mixed $v): bool => (float) $v != 0.0) !== [];
+
+        $stat
+            ->descriptionIcon(match (true) {
+                $change > 0 => 'heroicon-m-arrow-trending-up',
+                $change < 0 => 'heroicon-m-arrow-trending-down',
+                default => null,
+            })
+            ->color($color ?? match (true) {
+                $change > 0 => 'success',
+                $change < 0 => 'danger',
+                default => 'gray',
+            });
+
+        if ($hasSparklineData) {
+            $stat->chart($trend);
+        }
+
+        return [$stat];
     }
 }

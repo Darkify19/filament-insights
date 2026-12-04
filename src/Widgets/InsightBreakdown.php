@@ -28,6 +28,13 @@ class InsightBreakdown extends Widget
     #[Locked]
     public string $resource = '';
 
+    protected ?InsightQuery $queryCache = null;
+
+    protected function insightQuery(): InsightQuery
+    {
+        return $this->queryCache ??= new InsightQuery($this->resource);
+    }
+
     public function getHeading(): string
     {
         return (string) ($this->config['label'] ?? '');
@@ -38,7 +45,7 @@ class InsightBreakdown extends Widget
         $note = trim((string) ($this->config['description'] ?? ''));
         $period = (bool) ($this->config['show_period'] ?? true) ? InsightQuery::describe($this->config) : null;
         $filters = (bool) ($this->config['show_filters'] ?? false) && $this->resource !== ''
-            ? (new InsightQuery($this->resource))->filterSummary($this->config)
+            ? $this->insightQuery()->filterSummary($this->config)
             : null;
 
         return implode(' · ', array_filter([$note !== '' ? $note : null, $period, $filters]));
@@ -60,7 +67,7 @@ class InsightBreakdown extends Widget
      */
     protected function getViewData(): array
     {
-        $insights = new InsightQuery($this->resource);
+        $insights = $this->insightQuery();
         [$labels, $values] = $insights->series($this->config);
 
         $style = $this->style();
@@ -75,10 +82,12 @@ class InsightBreakdown extends Widget
         $sum = $isAdditive ? array_sum($values) : 0.0;
         $max = $values !== [] ? max($values) : 0.0;
 
-        $colorKey = is_string($this->config['color'] ?? null) && isset(self::ACCENTS[$this->config['color']])
-            ? $this->config['color']
-            : 'primary';
-        $accent = self::ACCENTS[$colorKey];
+        $palette = InsightChart::paletteColors(is_string($this->config['palette'] ?? null) ? $this->config['palette'] : null);
+        $hasCustomColor = is_string($this->config['color'] ?? null) && isset(self::ACCENTS[$this->config['color']]);
+        $hasCustomPalette = is_string($this->config['palette'] ?? null) && $this->config['palette'] !== 'default' && isset(InsightChart::PALETTES[$this->config['palette']]);
+        $accent = (! $hasCustomColor && $hasCustomPalette)
+            ? $palette[0]
+            : self::ACCENTS[$hasCustomColor ? $this->config['color'] : 'primary'];
 
         $unitNoun = match ($aggregate) {
             'sum' => filled($this->config['column'] ?? null)
@@ -104,7 +113,7 @@ class InsightBreakdown extends Widget
                 'formatted' => $format($value),
                 'share' => $share,
                 'barWidth' => $barWidth,
-                'color' => InsightChart::PALETTE[$index % count(InsightChart::PALETTE)],
+                'color' => $palette[$index % count($palette)],
             ];
         }
 

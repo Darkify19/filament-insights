@@ -146,9 +146,7 @@
             flex-wrap: wrap;
             justify-content: center;
             gap: 0.45rem 1rem;
-            margin-top: 1rem;
-            padding-top: 0.85rem;
-            border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+            margin-top: 0.9rem;
         }
         .fi-insights-legend-item {
             display: inline-flex;
@@ -177,9 +175,7 @@
             flex-shrink: 0;
         }
         .fi-insights-chart-footer {
-            margin-top: 0.85rem;
-            padding-top: 0.7rem;
-            border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+            margin-top: 0.7rem;
             font-size: 0.78rem;
             opacity: 0.72;
         }

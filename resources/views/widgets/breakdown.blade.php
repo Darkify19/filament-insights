@@ -256,9 +256,7 @@
             align-items: center;
             justify-content: space-between;
             gap: 0.4rem 1rem;
-            margin-top: 1rem;
-            padding-top: 0.75rem;
-            border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+            margin-top: 0.85rem;
             font-size: 0.78rem;
             opacity: 0.74;
         }

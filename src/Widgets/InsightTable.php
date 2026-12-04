@@ -34,6 +34,13 @@ class InsightTable extends Widget
 
     public ?string $sortDirection = null;
 
+    protected ?InsightQuery $queryCache = null;
+
+    protected function insightQuery(): InsightQuery
+    {
+        return $this->queryCache ??= new InsightQuery($this->resource);
+    }
+
     public function getHeading(): string
     {
         return (string) ($this->config['label'] ?? '');
@@ -44,7 +51,7 @@ class InsightTable extends Widget
         $note = trim((string) ($this->config['description'] ?? ''));
         $period = (bool) ($this->config['show_period'] ?? true) ? InsightQuery::describe($this->config) : null;
         $filters = (bool) ($this->config['show_filters'] ?? false) && $this->resource !== ''
-            ? (new InsightQuery($this->resource))->filterSummary($this->config)
+            ? $this->insightQuery()->filterSummary($this->config)
             : null;
 
         return implode(' · ', array_filter([$note !== '' ? $note : null, $period, $filters]));
@@ -107,7 +114,7 @@ class InsightTable extends Widget
      */
     protected function getTableData(): array
     {
-        $insights = new InsightQuery($this->resource);
+        $insights = $this->insightQuery();
         $colorKey = is_string($this->config['color'] ?? null) && isset(self::ACCENTS[$this->config['color']])
             ? $this->config['color']
             : 'primary';

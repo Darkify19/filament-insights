@@ -463,3 +463,42 @@ it('refuses disallowed, hidden, injected, or multi-hop relationship specs before
 it('refuses grouping by a plural relationship column', function () {
     expect(fn () => insights()->series(['group_by' => 'tags.name']))->toThrow(InvalidArgumentException::class);
 });
+
+it('ignores null date rows in all-time timelines and stacked timelines without crashing', function () {
+    order(['ordered_at' => null, 'status' => 'paid']);
+    order(['ordered_at' => '2026-02-10 10:00:00', 'status' => 'paid']);
+    order(['ordered_at' => '2026-02-12 10:00:00', 'status' => 'pending']);
+
+    [$labels, $values] = insights()->series([
+        'aggregate' => 'count',
+        'group_by' => '@day',
+        'date_column' => 'ordered_at',
+    ]);
+
+    expect($labels)->toBe(['Feb 10', 'Feb 11', 'Feb 12'])
+        ->and($values)->toBe([1.0, 0.0, 1.0]);
+
+    $stacked = insights()->stackedSeries([
+        'aggregate' => 'count',
+        'group_by' => '@day',
+        'stack_by' => 'status',
+        'date_column' => 'ordered_at',
+    ]);
+
+    expect($stacked['labels'])->toBe(['Feb 10', 'Feb 11', 'Feb 12'])
+        ->and($stacked['totals'])->toBe([1.0, 0.0, 1.0]);
+});
+
+it('reports exact totalCount for records both under and over the configured limit', function () {
+    order(['total' => 10]);
+    order(['total' => 20]);
+    order(['total' => 30]);
+
+    $under = insights()->records(['columns' => ['status', 'total'], 'limit' => 10]);
+    $over = insights()->records(['columns' => ['status', 'total'], 'limit' => 2]);
+
+    expect($under['rows'])->toHaveCount(3)
+        ->and($under['totalCount'])->toBe(3)
+        ->and($over['rows'])->toHaveCount(2)
+        ->and($over['totalCount'])->toBe(3);
+});
