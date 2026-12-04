@@ -50,7 +50,7 @@ AttendanceInsights::linkAction(),
 
 ### Plugin methods
 
-Only these four are fluent config. Each returns the plugin, so chain them in `$panel->plugin(...)`.
+Only these five are fluent config. Each returns the plugin, so chain them in `$panel->plugin(...)`.
 
 | Method | Default | Notes |
 |---|---|---|
@@ -58,6 +58,7 @@ Only these four are fluent config. Each returns the plugin, so chain them in `$p
 | `templates(array)` | `[]` | Custom pre-made dashboard/section blueprints offered alongside built-in smart templates in the Templates gallery. |
 | `canManage(bool\|Closure)` | `true` | Who may edit dashboards: the builder actions, templates, and drag-to-reorder. Viewing is not gated here. The default lets everyone who opens a page edit it, so set this. |
 | `currency(?string)` | `null` | ISO 4217 code such as `PHP`. Enables the Money option for sum, average, min and max. Null means no money formatting. |
+| `lazyWidgets(bool)` | `true` (outside tests) | Enables Livewire lazy loading with shape-matched skeletal shimmer placeholders for dashboard widgets. |
 
 Other public methods, read-only or static: `make()`, `get()` (the plugin for the current panel, at runtime), `getWidgets()`, `getTemplates()`, `getCurrency()`, `isManageable()` (evaluates `canManage`), `getId()` (`insights`).
 
@@ -98,7 +99,7 @@ Each saved widget is one entry in `insight_dashboards.widgets`. Admins build the
 | `show_total` | boolean | Tables only (default `true`). Shows or hides the summary `Total` footer row for `count`, `related_count`, and `sum` tables. |
 | `filters` | list of `{column, operator, value?}` | Optional per-widget conditions (`equals`, `not_equals`, `in`, `not_in`, `contains`, `gt`, `gte`, `lt`, `lte`, `is_null`, `is_not_null`). Supports base columns, 1-hop `relation.column` (`LEFT JOIN` for `BelongsTo`/`HasOne`, `whereHas` for `HasMany`/`BelongsToMany`), and `@rel:{relation}` existence checks (`is_not_null` = has any, `is_null` = has none). All specs are allowlisted and checked against `$excludedColumns`. |
 
-Stats also show change against the previous period and a sparkline when `range` is set.
+Stats also show change against the previous period when `range` is set.
 
 ### Common tasks
 

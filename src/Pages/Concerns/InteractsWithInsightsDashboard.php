@@ -13,6 +13,7 @@ use CarlJanzell\FilamentInsights\Widgets\InsightNote;
 use CarlJanzell\FilamentInsights\Widgets\InsightStat;
 use CarlJanzell\FilamentInsights\Widgets\InsightTable;
 use Filament\Actions\Action;
+use Filament\Actions\ActionGroup;
 use Filament\Forms\Components\Placeholder;
 use Filament\Forms\Components\Repeater;
 use Filament\Forms\Components\Select;
@@ -24,9 +25,14 @@ use Filament\Resources\Resource;
 use Filament\Schemas\Components\Section;
 use Illuminate\Support\HtmlString;
 use Illuminate\Support\Str;
+use Livewire\Attributes\Url;
 
 trait InteractsWithInsightsDashboard
 {
+    public const DEFAULT_TAB_ID = 'overview';
+
+    public const DEFAULT_TAB_LABEL = 'Overview';
+
     public const SPANS = [
         3 => '¼',
         4 => '⅓',
@@ -56,6 +62,94 @@ trait InteractsWithInsightsDashboard
         'transparent' => 'Transparent',
     ];
 
+    /** Outer padding presets applied to the widget wrapper itself (never alters inner data spacing). */
+    public const PADDINGS = [
+        'none' => 'None',
+        'compact' => 'Compact',
+        'default' => 'Standard',
+        'spacious' => 'Spacious',
+    ];
+
+    /** Vertical-only padding presets (top & bottom spacing only) for sections and widgets. */
+    public const VPADDINGS = [
+        'none' => 'None',
+        'compact' => 'Compact',
+        'default' => 'Default',
+        'spacious' => 'Spacious',
+        'xl' => 'Extra',
+    ];
+
+    /** Optional horizontal divider line placement for section headings. */
+    public const SECTION_DIVIDERS = [
+        'none' => 'None',
+        'top' => 'Top',
+        'bottom' => 'Bottom',
+        'both' => 'Top & Bottom',
+    ];
+
+    /** Optional thickness / boldness presets for section horizontal divider lines. */
+    public const SECTION_DIVIDER_WEIGHTS = [
+        'thin' => 'Thin',
+        'medium' => 'Medium',
+        'bold' => 'Bold',
+        'heavy' => 'Heavy',
+    ];
+
+    /** Optional opacity presets for section horizontal divider lines. */
+    public const SECTION_DIVIDER_OPACITIES = [
+        'subtle' => '15%',
+        'default' => '30%',
+        'medium' => '50%',
+        'strong' => '75%',
+        'full' => '100%',
+    ];
+
+    /** Widget height presets for charts and tables. */
+    public const HEIGHTS = [
+        'compact' => 'Compact',
+        'default' => 'Default',
+        'tall' => 'Tall',
+    ];
+
+    /** Card border / chrome presets decoupled from background surface. */
+    public const BORDERS = [
+        'default' => 'Default',
+        'none' => 'Borderless',
+        'accent_left' => 'Accent Left',
+        'accent_top' => 'Accent Top',
+    ];
+
+    /** Card corner radius presets. */
+    public const RADII = [
+        'sharp' => 'Sharp',
+        'default' => 'Rounded',
+        'soft' => 'Soft',
+    ];
+
+    /** Horizontal alignment presets for widgets and section headings. */
+    public const ALIGNS = [
+        'left' => 'Left',
+        'center' => 'Center',
+        'right' => 'Right',
+    ];
+
+    /** Vertical alignment presets for widgets inside a grid row. */
+    public const VALIGNS = [
+        'top' => 'Top',
+        'center' => 'Middle',
+        'bottom' => 'Bottom',
+    ];
+
+    /** Global date filter bar options available at the top of a tab. */
+    public const GLOBAL_PERIODS = [
+        '' => 'Default',
+        'all' => 'All time',
+        '7' => '7d',
+        '30' => '30d',
+        '90' => '90d',
+        'this_year' => 'This year',
+    ];
+
     /**
      * Columns this page never offers, e.g. personal fields that shouldn't be charted.
      *
@@ -63,14 +157,39 @@ trait InteractsWithInsightsDashboard
      */
     protected static array $excludedColumns = [];
 
+    /** @var array{explicit: bool, tab_surface: string, tabs: list<array{id: string, label: string, icon: ?string, description: string, show_date_filter: bool, widgets: list<array<string, mixed>>}>}|null */
+    protected ?array $cachedDocument = null;
+
     /** @var list<array<string, mixed>>|null */
     protected ?array $cachedWidgets = null;
+
+    /** @var array<int, list<array{id: string, label: string, icon: ?string, description: string, show_date_filter: bool, widget_count: int}>> */
+    protected array $cachedVisibleTabs = [];
 
     /** @var array<string, InsightQuery> */
     protected array $insightQueryCache = [];
 
+    /** Active virtual sub-page tab slug, synced with `?tab=<slug>` in the URL. */
+    #[Url(as: 'tab')]
+    public ?string $activeTab = null;
+
+    /** Optional global period override for the active tab, synced with `?period=<range>` in the URL. */
+    #[Url(as: 'period')]
+    public ?string $activePeriod = null;
+
     /** When true, managers see the dashboard exactly as viewers do (no toolbars or drag handles). */
     public bool $previewing = false;
+
+    /**
+     * Override to restrict specific dashboard tabs for viewers/preview (e.g., role-gated tabs).
+     * Managers outside Preview always see all tabs so they can edit and manage them.
+     *
+     * @param  array<string, mixed>  $tab
+     */
+    public static function canViewTab(string $tabId, array $tab = []): bool
+    {
+        return true;
+    }
 
     /**
      * Storage key in `insight_dashboards`. Override to share one dashboard across panels.
@@ -181,13 +300,363 @@ trait InteractsWithInsightsDashboard
     }
 
     /**
+     * Loads and normalizes the dashboard storage document (supports both legacy flat widget lists
+     * and the v2 virtual sub-page envelope `{ version: 2, tab_surface?: string, tabs: [...] }`).
+     *
+     * @return array{explicit: bool, tab_surface: string, tabs: list<array{id: string, label: string, icon: ?string, description: string, widgets: list<array<string, mixed>>}>}
+     */
+    protected function dashboardDocument(): array
+    {
+        if ($this->cachedDocument !== null) {
+            return $this->cachedDocument;
+        }
+
+        $raw = InsightDashboard::query()
+            ->where('key', static::getDashboardKey())
+            ->value('widgets');
+
+        if (is_array($raw) && isset($raw['tabs']) && is_array($raw['tabs'])) {
+            $tabs = [];
+            $seenIds = [];
+
+            foreach ($raw['tabs'] as $index => $entry) {
+                if (! is_array($entry)) {
+                    continue;
+                }
+
+                $label = trim((string) ($entry['label'] ?? ''));
+                if ($label === '') {
+                    $label = $index === 0 ? self::DEFAULT_TAB_LABEL : 'Tab '.($index + 1);
+                }
+
+                $rawId = trim((string) ($entry['id'] ?? ''));
+                $id = $rawId !== '' ? Str::slug($rawId) : Str::slug($label);
+                if ($id === '') {
+                    $id = $index === 0 ? self::DEFAULT_TAB_ID : 'tab-'.($index + 1);
+                }
+
+                $baseId = $id;
+                $suffix = 2;
+                while (isset($seenIds[$id])) {
+                    $id = $baseId.'-'.$suffix;
+                    $suffix++;
+                }
+                $seenIds[$id] = true;
+
+                $icon = is_string($entry['icon'] ?? null) && array_key_exists($entry['icon'], InsightStat::ICONS)
+                    ? $entry['icon']
+                    : null;
+
+                $widgets = is_array($entry['widgets'] ?? null)
+                    ? array_values(array_filter($entry['widgets'], 'is_array'))
+                    : [];
+
+                $tabs[] = [
+                    'id' => $id,
+                    'label' => $label,
+                    'icon' => $icon,
+                    'description' => trim((string) ($entry['description'] ?? '')),
+                    'show_date_filter' => (bool) ($entry['show_date_filter'] ?? false),
+                    'widgets' => $widgets,
+                ];
+            }
+
+            if ($tabs === []) {
+                $tabs[] = [
+                    'id' => self::DEFAULT_TAB_ID,
+                    'label' => self::DEFAULT_TAB_LABEL,
+                    'icon' => null,
+                    'description' => '',
+                    'show_date_filter' => false,
+                    'widgets' => [],
+                ];
+            }
+
+            $tabSurface = is_string($raw['tab_surface'] ?? null) && array_key_exists($raw['tab_surface'], self::SURFACES)
+                ? $raw['tab_surface']
+                : 'frosted';
+
+            return $this->cachedDocument = [
+                'explicit' => true,
+                'tab_surface' => $tabSurface,
+                'tabs' => $tabs,
+            ];
+        }
+
+        $legacyWidgets = is_array($raw)
+            ? array_values(array_filter($raw, 'is_array'))
+            : [];
+
+        return $this->cachedDocument = [
+            'explicit' => false,
+            'tab_surface' => 'frosted',
+            'tabs' => [
+                [
+                    'id' => self::DEFAULT_TAB_ID,
+                    'label' => self::DEFAULT_TAB_LABEL,
+                    'icon' => null,
+                    'description' => '',
+                    'show_date_filter' => false,
+                    'widgets' => $legacyWidgets,
+                ],
+            ],
+        ];
+    }
+
+    public function dashboardTabSurface(): string
+    {
+        return $this->dashboardDocument()['tab_surface'];
+    }
+
+    /**
+     * All configured virtual sub-page tabs with lightweight metadata (never executes widget queries).
+     *
+     * @return list<array{id: string, label: string, icon: ?string, description: string, show_date_filter: bool, widget_count: int}>
+     */
+    public function dashboardTabs(): array
+    {
+        return array_map(
+            static function (array $tab): array {
+                $widgetCount = count(array_filter(
+                    $tab['widgets'],
+                    static fn (array $item): bool => ($item['type'] ?? null) !== 'section',
+                ));
+
+                return [
+                    'id' => $tab['id'],
+                    'label' => $tab['label'],
+                    'icon' => $tab['icon'],
+                    'description' => $tab['description'],
+                    'show_date_filter' => (bool) ($tab['show_date_filter'] ?? false),
+                    'widget_count' => $widgetCount,
+                ];
+            },
+            $this->dashboardDocument()['tabs'],
+        );
+    }
+
+    /**
+     * Tabs visible to the current viewer. Managers (outside Preview) see every tab including drafts;
+     * viewers and Preview mode only see tabs permitted by `canViewTab()` that contain at least one visible widget (pure in-memory check, 0 SQL).
+     *
+     * @return list<array{id: string, label: string, icon: ?string, description: string, show_date_filter: bool, widget_count: int}>
+     */
+    public function visibleDashboardTabs(): array
+    {
+        $manageable = FilamentInsightsPlugin::get()->isManageable() && ! $this->previewing;
+        $cacheKey = (int) $manageable;
+
+        if (isset($this->cachedVisibleTabs[$cacheKey])) {
+            return $this->cachedVisibleTabs[$cacheKey];
+        }
+
+        $doc = $this->dashboardDocument();
+
+        if ($manageable) {
+            return $this->cachedVisibleTabs[$cacheKey] = $this->dashboardTabs();
+        }
+
+        $visible = [];
+
+        foreach ($doc['tabs'] as $tab) {
+            if (! static::canViewTab($tab['id'], $tab)) {
+                continue;
+            }
+
+            if (! $this->tabHasVisibleWidgets($tab['widgets'])) {
+                continue;
+            }
+
+            $visible[] = [
+                'id' => $tab['id'],
+                'label' => $tab['label'],
+                'icon' => $tab['icon'],
+                'description' => $tab['description'],
+                'show_date_filter' => (bool) ($tab['show_date_filter'] ?? false),
+                'widget_count' => count(array_filter(
+                    $tab['widgets'],
+                    static fn (array $item): bool => ($item['type'] ?? null) !== 'section',
+                )),
+            ];
+        }
+
+        if ($visible === []) {
+            foreach ($doc['tabs'] as $tab) {
+                if (static::canViewTab($tab['id'], $tab)) {
+                    return $this->cachedVisibleTabs[$cacheKey] = [[
+                        'id' => $tab['id'],
+                        'label' => $tab['label'],
+                        'icon' => $tab['icon'],
+                        'description' => $tab['description'],
+                        'show_date_filter' => (bool) ($tab['show_date_filter'] ?? false),
+                        'widget_count' => 0,
+                    ]];
+                }
+            }
+
+            return $this->cachedVisibleTabs[$cacheKey] = [];
+        }
+
+        return $this->cachedVisibleTabs[$cacheKey] = $visible;
+    }
+
+    /**
+     * Pure in-memory visibility check for a tab's widgets (never queries database records).
+     *
+     * @param  list<array<string, mixed>>  $widgets
+     */
+    protected function tabHasVisibleWidgets(array $widgets): bool
+    {
+        $custom = FilamentInsightsPlugin::get()->getWidgets();
+
+        foreach ($widgets as $widget) {
+            $type = $widget['type'] ?? null;
+
+            if ($type === 'section') {
+                continue;
+            }
+
+            if (in_array($type, ['hero', 'note'], true)) {
+                return true;
+            }
+
+            if ($type === 'widget') {
+                if (in_array($widget['widget'] ?? null, $custom, true) && $widget['widget']::canView()) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if (in_array($type, ['stat', 'chart', 'table'], true)) {
+                $resource = static::resolveWidgetResource(is_string($widget['resource'] ?? null) ? $widget['resource'] : null);
+
+                if ($resource === null || ! class_exists($resource)) {
+                    continue;
+                }
+
+                $excluded = static::getExcludedColumnsForResource($resource);
+                if ($excluded !== [] && $this->insightQueryFor($resource)?->excludesWidget($widget)) {
+                    continue;
+                }
+
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Resolves the currently active tab ID against visible tabs, falling back safely to the first tab.
+     */
+    public function resolveActiveTabId(): string
+    {
+        $visible = $this->visibleDashboardTabs();
+        $visibleIds = array_column($visible, 'id');
+
+        if (is_string($this->activeTab) && $this->activeTab !== '' && in_array($this->activeTab, $visibleIds, true)) {
+            return $this->activeTab;
+        }
+
+        return $visibleIds[0] ?? self::DEFAULT_TAB_ID;
+    }
+
+    /**
+     * @return array{id: string, label: string, icon: ?string, description: string, show_date_filter: bool, widget_count: int}
+     */
+    public function activeDashboardTab(): array
+    {
+        $activeId = $this->resolveActiveTabId();
+
+        foreach ($this->visibleDashboardTabs() as $tab) {
+            if ($tab['id'] === $activeId) {
+                return $tab;
+            }
+        }
+
+        return [
+            'id' => self::DEFAULT_TAB_ID,
+            'label' => self::DEFAULT_TAB_LABEL,
+            'icon' => null,
+            'description' => '',
+            'show_date_filter' => false,
+            'widget_count' => 0,
+        ];
+    }
+
+    public function resolveActivePeriod(): string
+    {
+        $raw = (string) ($this->activePeriod ?? '');
+
+        return array_key_exists($raw, self::GLOBAL_PERIODS) ? $raw : '';
+    }
+
+    /**
+     * Apply or clear the ephemeral global date-range override on the active tab (zero DB writes).
+     */
+    public function selectPeriod(?string $period): void
+    {
+        $clean = (string) ($period ?? '');
+        $this->activePeriod = ($clean !== '' && array_key_exists($clean, self::GLOBAL_PERIODS)) ? $clean : null;
+    }
+
+    public function hasExplicitTabs(): bool
+    {
+        return $this->dashboardDocument()['explicit'];
+    }
+
+    public function hasAnyDashboardWidgets(): bool
+    {
+        foreach ($this->dashboardDocument()['tabs'] as $tab) {
+            if ($tab['widgets'] !== []) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Switch to another virtual sub-page tab (only the newly active tab will mount & query widgets).
+     */
+    public function selectTab(string $tabId): void
+    {
+        $visibleIds = array_column($this->visibleDashboardTabs(), 'id');
+
+        if (! in_array($tabId, $visibleIds, true)) {
+            return;
+        }
+
+        $this->activeTab = $tabId;
+        $this->cachedWidgets = null;
+    }
+
+    /**
+     * Widgets belonging strictly to the currently active virtual sub-page tab.
+     *
      * @return list<array<string, mixed>>
      */
     public function dashboardWidgets(): array
     {
-        return $this->cachedWidgets ??= InsightDashboard::query()
-            ->where('key', static::getDashboardKey())
-            ->value('widgets') ?? [];
+        if ($this->cachedWidgets !== null) {
+            return $this->cachedWidgets;
+        }
+
+        $visible = $this->visibleDashboardTabs();
+        if ($visible === []) {
+            return $this->cachedWidgets = [];
+        }
+
+        $activeId = $this->resolveActiveTabId();
+
+        foreach ($this->dashboardDocument()['tabs'] as $tab) {
+            if ($tab['id'] === $activeId) {
+                return $this->cachedWidgets = $tab['widgets'];
+            }
+        }
+
+        return $this->cachedWidgets = [];
     }
 
     /**
@@ -207,13 +676,15 @@ trait InteractsWithInsightsDashboard
     {
         $plugin = FilamentInsightsPlugin::get();
         $custom = $plugin->getWidgets();
-        $manageable = $plugin->isManageable();
+        $manageable = $plugin->isManageable() && ! $this->previewing;
         $flatSources = static::getFlatDataSources();
         $multiResource = static::isMultiResource();
         $keys = static::widgetKeys($this->dashboardWidgets());
+        $activeTabMeta = $this->activeDashboardTab();
+        $globalPeriod = ($activeTabMeta['show_date_filter'] ?? false) ? $this->resolveActivePeriod() : '';
 
         $mounts = collect($this->dashboardWidgets())
-            ->map(function (array $widget, int $index) use ($custom, $flatSources, $multiResource, $keys): ?array {
+            ->map(function (array $widget, int $index) use ($custom, $flatSources, $multiResource, $keys, $globalPeriod): ?array {
                 $type = $widget['type'] ?? null;
 
                 $color = is_string($widget['color'] ?? null) && array_key_exists($widget['color'], InsightStat::COLORS)
@@ -223,6 +694,33 @@ trait InteractsWithInsightsDashboard
                 if ($type === 'section') {
                     $icon = is_string($widget['icon'] ?? null) && array_key_exists($widget['icon'], InsightStat::ICONS)
                         ? $widget['icon']
+                        : null;
+                    $sectionAlign = is_string($widget['align'] ?? null)
+                        && $widget['align'] !== 'left'
+                        && array_key_exists($widget['align'], self::ALIGNS)
+                        ? $widget['align']
+                        : null;
+                    $sectionVpadding = is_string($widget['vpadding'] ?? null)
+                        && $widget['vpadding'] !== 'default'
+                        && array_key_exists($widget['vpadding'], self::VPADDINGS)
+                        ? $widget['vpadding']
+                        : null;
+                    $sectionDivider = is_string($widget['divider'] ?? null)
+                        && $widget['divider'] !== 'none'
+                        && array_key_exists($widget['divider'], self::SECTION_DIVIDERS)
+                        ? $widget['divider']
+                        : null;
+                    $sectionDividerWeight = $sectionDivider !== null
+                        && is_string($widget['divider_weight'] ?? null)
+                        && $widget['divider_weight'] !== 'thin'
+                        && array_key_exists($widget['divider_weight'], self::SECTION_DIVIDER_WEIGHTS)
+                        ? $widget['divider_weight']
+                        : null;
+                    $sectionDividerOpacity = $sectionDivider !== null
+                        && is_string($widget['divider_opacity'] ?? null)
+                        && $widget['divider_opacity'] !== 'default'
+                        && array_key_exists($widget['divider_opacity'], self::SECTION_DIVIDER_OPACITIES)
+                        ? $widget['divider_opacity']
                         : null;
 
                     return [
@@ -235,6 +733,11 @@ trait InteractsWithInsightsDashboard
                         'description' => trim((string) ($widget['description'] ?? '')),
                         'icon' => $icon,
                         'color' => $color,
+                        'align' => $sectionAlign,
+                        'vpadding' => $sectionVpadding,
+                        'divider' => $sectionDivider,
+                        'divider_weight' => $sectionDividerWeight,
+                        'divider_opacity' => $sectionDividerOpacity,
                         'collapsible' => (bool) ($widget['collapsible'] ?? false),
                         'collapsed' => (bool) ($widget['collapsible'] ?? false) && (bool) ($widget['collapsed'] ?? false),
                     ];
@@ -266,11 +769,75 @@ trait InteractsWithInsightsDashboard
                     default => null,
                 };
 
-                $surface = is_string($widget['surface'] ?? null)
-                    && $widget['surface'] !== 'solid'
+                $defaultSurface = static::defaultWidgetSurface($widget);
+                $effectiveSurface = is_string($widget['surface'] ?? null)
                     && array_key_exists($widget['surface'], self::SURFACES)
                     ? $widget['surface']
+                    : $defaultSurface;
+                $surface = $effectiveSurface === 'solid' ? null : $effectiveSurface;
+
+                $defaultPadding = static::defaultWidgetPadding($widget);
+                $effectivePadding = is_string($widget['padding'] ?? null)
+                    && array_key_exists($widget['padding'], self::PADDINGS)
+                    ? $widget['padding']
+                    : $defaultPadding;
+                $padding = $effectivePadding === 'default' ? null : $effectivePadding;
+
+                $vpadding = ($widget['type'] ?? 'stat') !== 'stat'
+                    && is_string($widget['vpadding'] ?? null)
+                    && $widget['vpadding'] !== 'default'
+                    && array_key_exists($widget['vpadding'], self::VPADDINGS)
+                    ? $widget['vpadding']
                     : null;
+
+                $height = is_string($widget['height'] ?? null)
+                    && $widget['height'] !== 'default'
+                    && array_key_exists($widget['height'], self::HEIGHTS)
+                    ? $widget['height']
+                    : null;
+
+                $border = is_string($widget['border'] ?? null)
+                    && $widget['border'] !== 'default'
+                    && array_key_exists($widget['border'], self::BORDERS)
+                    ? $widget['border']
+                    : null;
+
+                $radius = is_string($widget['radius'] ?? null)
+                    && $widget['radius'] !== 'default'
+                    && array_key_exists($widget['radius'], self::RADII)
+                    ? $widget['radius']
+                    : null;
+
+                $align = is_string($widget['align'] ?? null)
+                    && $widget['align'] !== 'left'
+                    && array_key_exists($widget['align'], self::ALIGNS)
+                    ? $widget['align']
+                    : null;
+
+                $valign = is_string($widget['valign'] ?? null)
+                    && $widget['valign'] !== 'top'
+                    && array_key_exists($widget['valign'], self::VALIGNS)
+                    ? $widget['valign']
+                    : null;
+
+                $effectiveWidget = $widget;
+                if ($globalPeriod !== '' && in_array($type, ['stat', 'chart', 'table'], true)) {
+                    if ($globalPeriod === 'all') {
+                        unset($effectiveWidget['range']);
+                    } else {
+                        if (blank($effectiveWidget['date_column'] ?? null) && $widgetResource !== null) {
+                            $dates = $this->insightQueryFor($widgetResource)?->options('date', includeRelated: false) ?? [];
+                            $firstDateCol = array_key_first($dates);
+                            if (is_string($firstDateCol) && $firstDateCol !== '') {
+                                $effectiveWidget['date_column'] = $firstDateCol;
+                            }
+                        }
+
+                        if (filled($effectiveWidget['date_column'] ?? null)) {
+                            $effectiveWidget['range'] = $globalPeriod;
+                        }
+                    }
+                }
 
                 return $class === null ? null : [
                     'type' => (string) $type,
@@ -279,8 +846,8 @@ trait InteractsWithInsightsDashboard
                         ...$class::getDefaultProperties(),
                         ...match (true) {
                             $type === 'widget' => [],
-                            in_array($type, ['hero', 'note'], true) => ['config' => $widget],
-                            default => ['config' => $widget, 'resource' => $widgetResource],
+                            in_array($type, ['hero', 'note'], true) => ['config' => $effectiveWidget],
+                            default => ['config' => $effectiveWidget, 'resource' => $widgetResource],
                         },
                     ],
                     'key' => $keys[$index],
@@ -288,6 +855,13 @@ trait InteractsWithInsightsDashboard
                     'label' => (string) ($widget['label'] ?? ''),
                     'color' => $color,
                     'surface' => $surface,
+                    'padding' => $padding,
+                    'vpadding' => $vpadding,
+                    'height' => $height,
+                    'border' => $border,
+                    'radius' => $radius,
+                    'align' => $align,
+                    'valign' => $valign,
                     'source_label' => ($multiResource && $widgetResource !== null) ? ($flatSources[$widgetResource] ?? null) : null,
                 ];
             })
@@ -345,10 +919,7 @@ trait InteractsWithInsightsDashboard
             }
         }
 
-        InsightDashboard::query()->updateOrCreate(['key' => static::getDashboardKey()], ['widgets' => $widgets]);
-
-        // The browser already shows this order. A morph would re-insert every widget and drop keyboard focus.
-        $this->skipRender();
+        $this->persistWidgets($widgets, null, skipRender: true);
     }
 
     /**
@@ -439,6 +1010,10 @@ trait InteractsWithInsightsDashboard
                     $state['section_key'] = $this->sectionKeyForWidget($widgets, $index);
                 }
 
+                if (count($this->dashboardTabs()) > 1) {
+                    $state['tab_id'] = $this->resolveActiveTabId();
+                }
+
                 return $state;
             })
             ->form(fn (): array => $this->widgetFields(
@@ -460,10 +1035,52 @@ trait InteractsWithInsightsDashboard
                     return;
                 }
 
+                $currentTabId = $this->resolveActiveTabId();
+                $targetTabId = filled($data['tab_id'] ?? null) ? (string) $data['tab_id'] : $currentTabId;
                 $oldSectionKey = ($widgets[$index]['type'] ?? null) === 'section'
                     ? null
                     : $this->sectionKeyForWidget($widgets, $index);
                 $updated = $this->normalizeWidget($data);
+
+                if ($targetTabId !== $currentTabId) {
+                    $doc = $this->dashboardDocument();
+                    $tabs = $doc['tabs'];
+                    $targetIndex = null;
+                    $currentIndex = null;
+
+                    foreach ($tabs as $i => $tab) {
+                        if ($tab['id'] === $currentTabId) {
+                            $currentIndex = $i;
+                        }
+                        if ($tab['id'] === $targetTabId) {
+                            $targetIndex = $i;
+                        }
+                    }
+
+                    if ($currentIndex !== null && $targetIndex !== null) {
+                        $blockLength = 1;
+                        if (($widgets[$index]['type'] ?? null) === 'section') {
+                            // Move the section heading together with all contiguous child widgets beneath it.
+                            for ($j = $index + 1, $total = count($widgets); $j < $total; $j++) {
+                                if (($widgets[$j]['type'] ?? null) === 'section') {
+                                    break;
+                                }
+                                $blockLength++;
+                            }
+                        }
+
+                        $movedBlock = array_splice($widgets, $index, $blockLength);
+                        $movedBlock[0] = $updated;
+                        $tabs[$currentIndex]['widgets'] = array_values($widgets);
+                        array_push($tabs[$targetIndex]['widgets'], ...$movedBlock);
+                        $targetLabel = $tabs[$targetIndex]['label'];
+
+                        $this->persistTabs($tabs, true, "Moved to \"{$targetLabel}\"");
+
+                        return;
+                    }
+                }
+
                 $hasSectionPicker = array_key_exists('section_key', $data) && ($updated['type'] ?? null) !== 'section';
                 $newSectionKey = filled($data['section_key'] ?? null) ? (string) $data['section_key'] : null;
 
@@ -539,6 +1156,752 @@ trait InteractsWithInsightsDashboard
     }
 
     /**
+     * Add a new virtual sub-page tab at the top of the dashboard (blank or seeded from any template).
+     */
+    public function addTabAction(): Action
+    {
+        return Action::make('addTab')
+            ->label('New tab')
+            ->icon('heroicon-o-plus')
+            ->slideOver()
+            ->modalHeading('Create a new dashboard tab')
+            ->modalDescription('Add an independent view at the top of this dashboard — start blank or drop in a ready-made template.')
+            ->modalWidth('2xl')
+            ->modalSubmitActionLabel('Create tab')
+            ->visible(fn (): bool => FilamentInsightsPlugin::get()->isManageable())
+            ->fillForm(fn (): array => [
+                'starter' => 'blank',
+                'template' => array_key_first(InsightTemplate::all()) ?? 'observatory',
+                'resources' => static::defaultWidgetResource() !== null ? [static::defaultWidgetResource()] : [],
+                'tab_surface' => $this->dashboardTabSurface(),
+            ])
+            ->form(fn (): array => [
+                TextInput::make('label')
+                    ->label('Tab name')
+                    ->placeholder('e.g., Revenue, Operations, People')
+                    ->required()
+                    ->maxLength(40)
+                    ->columnSpanFull(),
+
+                Select::make('icon')
+                    ->label('Icon (optional)')
+                    ->options(InsightStat::ICONS)
+                    ->native(false)
+                    ->searchable()
+                    ->placeholder('No icon'),
+
+                TextInput::make('description')
+                    ->label('Subtitle (optional)')
+                    ->placeholder('Short context shown beneath the tab bar')
+                    ->maxLength(120),
+
+                ToggleButtons::make('tab_surface')
+                    ->label('Tab bar background')
+                    ->helperText('Applies to the top tab bar container (choose Transparent for frameless tabs).')
+                    ->options(self::SURFACES)
+                    ->default('frosted')
+                    ->grouped()
+                    ->columnSpanFull(),
+
+                Toggle::make('show_date_filter')
+                    ->label('Show global date filter bar')
+                    ->helperText('Adds a quick period bar (7d / 30d / 90d / This year / All time) at the top of this tab.')
+                    ->default(false)
+                    ->columnSpanFull(),
+
+                ToggleButtons::make('starter')
+                    ->label('Start with')
+                    ->options([
+                        'blank' => 'Blank page',
+                        'template' => 'Start from a template',
+                    ])
+                    ->icons([
+                        'blank' => 'heroicon-m-document',
+                        'template' => 'heroicon-m-rectangle-stack',
+                    ])
+                    ->default('blank')
+                    ->grouped()
+                    ->live()
+                    ->required()
+                    ->columnSpanFull(),
+
+                ...array_map(
+                    static fn (mixed $field): mixed => $field->visible(fn ($get): bool => ($get('starter') ?? 'blank') === 'template'),
+                    $this->templateSelectionFields(),
+                ),
+            ])
+            ->action(function (array $data): void {
+                abort_unless(FilamentInsightsPlugin::get()->isManageable(), 403);
+
+                $doc = $this->dashboardDocument();
+                $tabs = $doc['tabs'];
+                $label = trim((string) ($data['label'] ?? ''));
+
+                if ($label === '') {
+                    return;
+                }
+
+                $newId = $this->generateUniqueTabId($label, $tabs);
+                $icon = is_string($data['icon'] ?? null) && array_key_exists($data['icon'], InsightStat::ICONS)
+                    ? $data['icon']
+                    : null;
+                $description = trim((string) ($data['description'] ?? ''));
+
+                $widgets = [];
+                $recommendsDateFilter = false;
+                if (($data['starter'] ?? 'blank') === 'template') {
+                    $templateId = (string) ($data['template'] ?? '');
+                    $widgets = $this->buildTemplateWidgets(
+                        $templateId,
+                        $data['resources'] ?? ($data['resource'] ?? null),
+                    );
+                    $recommendsDateFilter = InsightTemplate::recommendsDateFilter($templateId);
+                }
+
+                $tabs[] = [
+                    'id' => $newId,
+                    'label' => $label,
+                    'icon' => $icon,
+                    'description' => $description,
+                    'show_date_filter' => (bool) ($data['show_date_filter'] ?? false) || $recommendsDateFilter,
+                    'widgets' => $widgets,
+                ];
+
+                $this->activeTab = $newId;
+
+                $tabSurface = is_string($data['tab_surface'] ?? null) && array_key_exists($data['tab_surface'], self::SURFACES)
+                    ? $data['tab_surface']
+                    : $doc['tab_surface'];
+
+                $toast = $widgets !== []
+                    ? "Tab \"{$label}\" created from template"
+                    : "Tab \"{$label}\" created";
+
+                $this->persistTabs($tabs, true, $toast, tabSurface: $tabSurface);
+            });
+    }
+
+    /**
+     * Rename, re-icon, describe, style, or reposition an existing dashboard tab.
+     */
+    public function editTabAction(): Action
+    {
+        return Action::make('editTab')
+            ->label('Edit tab')
+            ->slideOver()
+            ->modalHeading('Edit dashboard tab')
+            ->modalWidth('lg')
+            ->modalSubmitActionLabel('Save tab')
+            ->visible(fn (): bool => FilamentInsightsPlugin::get()->isManageable())
+            ->fillForm(function (array $arguments): array {
+                $tabId = (string) ($arguments['tab_id'] ?? $this->resolveActiveTabId());
+                $doc = $this->dashboardDocument();
+
+                foreach ($doc['tabs'] as $index => $tab) {
+                    if ($tab['id'] === $tabId) {
+                        return [
+                            'label' => $tab['label'],
+                            'icon' => $tab['icon'],
+                            'description' => $tab['description'],
+                            'tab_surface' => $doc['tab_surface'],
+                            'show_date_filter' => (bool) ($tab['show_date_filter'] ?? false),
+                            'position' => $index,
+                            'switch_data_source' => null,
+                            'rebind_scope' => 'all',
+                            'rebind_titles' => true,
+                        ];
+                    }
+                }
+
+                return [];
+            })
+            ->form(function (array $arguments = []): array {
+                $doc = $this->dashboardDocument();
+                $tabs = $doc['tabs'];
+                $tabId = (string) ($arguments['tab_id'] ?? $this->resolveActiveTabId());
+                $currentTab = null;
+
+                foreach ($tabs as $tab) {
+                    if ($tab['id'] === $tabId) {
+                        $currentTab = $tab;
+                        break;
+                    }
+                }
+
+                $fields = [
+                    TextInput::make('label')
+                        ->label('Tab name')
+                        ->required()
+                        ->maxLength(40),
+
+                    Select::make('icon')
+                        ->label('Icon (optional)')
+                        ->options(InsightStat::ICONS)
+                        ->native(false)
+                        ->searchable()
+                        ->placeholder('No icon'),
+
+                    TextInput::make('description')
+                        ->label('Subtitle (optional)')
+                        ->placeholder('Short context shown beneath the tab bar')
+                        ->maxLength(120),
+
+                    ToggleButtons::make('tab_surface')
+                        ->label('Tab bar background')
+                        ->helperText('Applies to the top tab bar container (choose Transparent for frameless tabs).')
+                        ->options(self::SURFACES)
+                        ->default('frosted')
+                        ->grouped(),
+
+                    Toggle::make('show_date_filter')
+                        ->label('Show global date filter bar')
+                        ->helperText('Adds a quick period bar (7d / 30d / 90d / This year / All time) at the top of this tab.'),
+                ];
+
+                if (count($tabs) > 1) {
+                    $positions = [];
+                    foreach (array_keys($tabs) as $idx) {
+                        $positions[$idx] = 'Position '.($idx + 1);
+                    }
+
+                    $fields[] = Select::make('position')
+                        ->label('Tab order')
+                        ->options($positions)
+                        ->native(false)
+                        ->required();
+                }
+
+                $tabSources = $currentTab !== null ? $this->tabDataSources($currentTab['widgets']) : [];
+
+                if (static::isMultiResource() && $tabSources !== []) {
+                    $currentSourceNames = implode(', ', array_values($tabSources));
+                    $scopeOptions = ['all' => 'All data widgets in this tab'];
+                    foreach ($tabSources as $resClass => $resLabel) {
+                        $scopeOptions[$resClass] = "Only {$resLabel} widgets";
+                    }
+
+                    $fields[] = Select::make('switch_data_source')
+                        ->label('Switch tab data source (optional)')
+                        ->helperText("Currently using: {$currentSourceNames}. Pick a dataset to rebind widgets in this tab automatically.")
+                        ->placeholder('Keep current data source(s)')
+                        ->options(static::getDataSources())
+                        ->in(array_keys(static::getFlatDataSources()))
+                        ->native(false)
+                        ->searchable()
+                        ->live();
+
+                    if (count($tabSources) > 1) {
+                        $fields[] = Select::make('rebind_scope')
+                            ->label('Widgets to rebind')
+                            ->options($scopeOptions)
+                            ->default('all')
+                            ->native(false)
+                            ->visible(fn ($get): bool => filled($get('switch_data_source')));
+                    }
+
+                    $fields[] = Toggle::make('rebind_titles')
+                        ->label('Update widget & hero titles to match new data source')
+                        ->default(true)
+                        ->visible(fn ($get): bool => filled($get('switch_data_source')));
+                }
+
+                return $fields;
+            })
+            ->action(function (array $data, array $arguments): void {
+                abort_unless(FilamentInsightsPlugin::get()->isManageable(), 403);
+
+                $tabId = (string) ($arguments['tab_id'] ?? $this->resolveActiveTabId());
+                $doc = $this->dashboardDocument();
+                $tabs = $doc['tabs'];
+                $index = null;
+
+                foreach ($tabs as $i => $tab) {
+                    if ($tab['id'] === $tabId) {
+                        $index = $i;
+                        break;
+                    }
+                }
+
+                if ($index === null) {
+                    return;
+                }
+
+                $label = trim((string) ($data['label'] ?? ''));
+                if ($label === '') {
+                    return;
+                }
+
+                $tabs[$index]['label'] = $label;
+                $tabs[$index]['icon'] = is_string($data['icon'] ?? null) && array_key_exists($data['icon'], InsightStat::ICONS)
+                    ? $data['icon']
+                    : null;
+                $tabs[$index]['description'] = trim((string) ($data['description'] ?? ''));
+                $tabs[$index]['show_date_filter'] = (bool) ($data['show_date_filter'] ?? false);
+
+                $toast = 'Tab updated';
+                $targetSource = is_string($data['switch_data_source'] ?? null) && $data['switch_data_source'] !== ''
+                    ? static::resolveWidgetResource($data['switch_data_source'])
+                    : null;
+
+                if ($targetSource !== null) {
+                    $flatSources = static::getFlatDataSources();
+                    $targetLabel = $flatSources[$targetSource] ?? 'Records';
+                    $scope = is_string($data['rebind_scope'] ?? null) && $data['rebind_scope'] !== '' && $data['rebind_scope'] !== 'all'
+                        ? $data['rebind_scope']
+                        : null;
+
+                    $previousResource = $scope ?? $this->dominantTabResource($tabs[$index]['widgets']);
+                    $previousLabel = ($previousResource !== null && isset($flatSources[$previousResource]))
+                        ? $flatSources[$previousResource]
+                        : null;
+
+                    $rebound = InsightTemplate::rebindWidgets(
+                        widgets: $tabs[$index]['widgets'],
+                        targetResource: $targetSource,
+                        targetInsights: $this->insightQueryFor($targetSource),
+                        targetLabel: $targetLabel,
+                        onlyFromResource: $scope,
+                        previousSourceLabel: $previousLabel,
+                        updateTitles: (bool) ($data['rebind_titles'] ?? true),
+                    );
+
+                    $tabs[$index]['widgets'] = array_map(
+                        fn (array $item): array => $this->normalizeWidget($item),
+                        $rebound,
+                    );
+
+                    $toast = "Tab updated — data source switched to {$targetLabel}";
+                }
+
+                if (isset($data['position']) && is_numeric($data['position'])) {
+                    $targetPos = max(0, min(count($tabs) - 1, (int) $data['position']));
+                    if ($targetPos !== $index) {
+                        $moved = array_splice($tabs, $index, 1);
+                        array_splice($tabs, $targetPos, 0, $moved);
+                    }
+                }
+
+                $tabSurface = is_string($data['tab_surface'] ?? null) && array_key_exists($data['tab_surface'], self::SURFACES)
+                    ? $data['tab_surface']
+                    : $doc['tab_surface'];
+
+                $this->persistTabs($tabs, true, $toast, tabSurface: $tabSurface);
+            });
+    }
+
+    /**
+     * Saves the active (or specified) tab's layout as a reusable custom template (zero migration).
+     */
+    public function saveTabAsTemplateAction(): Action
+    {
+        return Action::make('saveTabAsTemplate')
+            ->label('Save as template')
+            ->icon('heroicon-o-bookmark-square')
+            ->slideOver()
+            ->modalHeading('Save tab as a reusable template')
+            ->modalDescription('Reuse this layout across tabs or bind it to any other data source later from the Templates gallery.')
+            ->modalWidth('lg')
+            ->modalSubmitActionLabel('Save template')
+            ->visible(fn (): bool => FilamentInsightsPlugin::get()->isManageable())
+            ->fillForm(function (array $arguments): array {
+                $tabId = (string) ($arguments['tab_id'] ?? $this->resolveActiveTabId());
+
+                foreach ($this->dashboardDocument()['tabs'] as $tab) {
+                    if ($tab['id'] === $tabId) {
+                        $widgetCount = count(array_filter(
+                            $tab['widgets'],
+                            static fn (array $w): bool => ($w['type'] ?? null) !== 'section',
+                        ));
+
+                        return [
+                            'name' => Str::limit($tab['label'], 50, ''),
+                            'description' => $tab['description'] !== ''
+                                ? Str::limit($tab['description'], 160, '')
+                                : 'Saved layout with '.$widgetCount.' '.($widgetCount === 1 ? 'widget' : 'widgets').'.',
+                            'icon' => $tab['icon'] ?? 'heroicon-m-sparkles',
+                            'recommends_date_filter' => (bool) ($tab['show_date_filter'] ?? false),
+                        ];
+                    }
+                }
+
+                return [
+                    'icon' => 'heroicon-m-sparkles',
+                    'recommends_date_filter' => false,
+                ];
+            })
+            ->form([
+                TextInput::make('name')
+                    ->label('Template name')
+                    ->placeholder('e.g., Executive Unit Layout')
+                    ->required()
+                    ->maxLength(50),
+
+                TextInput::make('description')
+                    ->label('Short description (optional)')
+                    ->placeholder('Describe what this layout includes')
+                    ->maxLength(160),
+
+                Select::make('icon')
+                    ->label('Icon')
+                    ->options(InsightStat::ICONS)
+                    ->in(array_keys(InsightStat::ICONS))
+                    ->default('heroicon-m-sparkles')
+                    ->native(false)
+                    ->searchable()
+                    ->required(),
+
+                Toggle::make('recommends_date_filter')
+                    ->label('Enable global date filter bar when applied')
+                    ->helperText('Automatically turns on the 7d / 30d / 90d / This year bar whenever someone launches this template.')
+                    ->default(false),
+            ])
+            ->action(function (array $data, array $arguments): void {
+                abort_unless(FilamentInsightsPlugin::get()->isManageable(), 403);
+
+                $tabId = (string) ($arguments['tab_id'] ?? $this->resolveActiveTabId());
+                $targetTab = null;
+
+                foreach ($this->dashboardDocument()['tabs'] as $tab) {
+                    if ($tab['id'] === $tabId) {
+                        $targetTab = $tab;
+                        break;
+                    }
+                }
+
+                if ($targetTab === null || $targetTab['widgets'] === []) {
+                    $this->js("new FilamentNotification().title('Add at least one widget before saving a template').warning().send()");
+
+                    return;
+                }
+
+                $dominantResource = $this->dominantTabResource($targetTab['widgets']);
+                $flatSources = static::getFlatDataSources();
+                $sourceLabel = ($dominantResource !== null && isset($flatSources[$dominantResource]))
+                    ? $flatSources[$dominantResource]
+                    : null;
+
+                $saved = InsightTemplate::saveCustom(
+                    name: (string) ($data['name'] ?? $targetTab['label']),
+                    widgets: $targetTab['widgets'],
+                    meta: [
+                        'description' => is_string($data['description'] ?? null) ? $data['description'] : null,
+                        'icon' => is_string($data['icon'] ?? null) ? $data['icon'] : 'heroicon-m-sparkles',
+                        'recommends_date_filter' => (bool) ($data['recommends_date_filter'] ?? false),
+                        'source_resource' => $dominantResource,
+                        'source_label' => $sourceLabel,
+                    ],
+                );
+
+                $toast = "Template \"{$saved['name']}\" saved";
+                $this->js('new FilamentNotification().title('.json_encode($toast).').success().send()');
+            });
+    }
+
+    /**
+     * Deletes a manager-saved custom template from the shared saved-template gallery.
+     */
+    public function deleteSavedTemplateAction(): Action
+    {
+        return Action::make('deleteSavedTemplate')
+            ->label('Delete saved template')
+            ->icon('heroicon-o-trash')
+            ->color('danger')
+            ->modalHeading('Delete a saved template')
+            ->modalDescription('Removes this custom template from the Templates gallery. Existing dashboard tabs created from it are unaffected.')
+            ->modalWidth('md')
+            ->modalSubmitActionLabel('Delete template')
+            ->visible(fn (): bool => FilamentInsightsPlugin::get()->isManageable() && InsightTemplate::saved() !== [])
+            ->form(function (): array {
+                $options = [];
+                foreach (InsightTemplate::saved() as $id => $tpl) {
+                    $options[$id] = $tpl['name'];
+                }
+
+                return [
+                    Select::make('template_id')
+                        ->label('Saved template to delete')
+                        ->options($options)
+                        ->in(array_keys($options))
+                        ->default(array_key_first($options))
+                        ->native(false)
+                        ->required(),
+                ];
+            })
+            ->action(function (array $data): void {
+                abort_unless(FilamentInsightsPlugin::get()->isManageable(), 403);
+
+                $id = (string) ($data['template_id'] ?? '');
+                $existing = InsightTemplate::saved();
+                $name = $existing[$id]['name'] ?? 'Template';
+
+                if (InsightTemplate::deleteCustom($id)) {
+                    $toast = "Template \"{$name}\" deleted";
+                    $this->js('new FilamentNotification().title('.json_encode($toast).').success().send()');
+                }
+            });
+    }
+
+    /**
+     * Returns all allowed data sources currently referenced by widgets (or hero metrics) in a tab.
+     *
+     * @param  list<array<string, mixed>>  $widgets
+     * @return array<string, string>
+     */
+    protected function tabDataSources(array $widgets): array
+    {
+        $flat = static::getFlatDataSources();
+        $found = [];
+
+        foreach ($widgets as $widget) {
+            $type = $widget['type'] ?? null;
+
+            if (in_array($type, ['stat', 'chart', 'table'], true)) {
+                $res = static::resolveWidgetResource(is_string($widget['resource'] ?? null) ? $widget['resource'] : null);
+                if ($res !== null && isset($flat[$res])) {
+                    $found[$res] = $flat[$res];
+                }
+            } elseif ($type === 'hero' && is_array($widget['metrics'] ?? null)) {
+                foreach ($widget['metrics'] as $metric) {
+                    if (is_array($metric) && ($metric['source'] ?? null) === 'model' && is_string($metric['resource'] ?? null) && isset($flat[$metric['resource']])) {
+                        $found[$metric['resource']] = $flat[$metric['resource']];
+                    }
+                }
+            }
+        }
+
+        return $found;
+    }
+
+    /**
+     * Returns the most frequently used data source class in a tab (used for smart title replacement on rebind).
+     *
+     * @param  list<array<string, mixed>>  $widgets
+     */
+    protected function dominantTabResource(array $widgets): ?string
+    {
+        $counts = [];
+        $flat = static::getFlatDataSources();
+
+        foreach ($widgets as $widget) {
+            $type = $widget['type'] ?? null;
+
+            if (in_array($type, ['stat', 'chart', 'table'], true)) {
+                $res = static::resolveWidgetResource(is_string($widget['resource'] ?? null) ? $widget['resource'] : null);
+                if ($res !== null && isset($flat[$res])) {
+                    $counts[$res] = ($counts[$res] ?? 0) + 1;
+                }
+            } elseif ($type === 'hero' && is_array($widget['metrics'] ?? null)) {
+                foreach ($widget['metrics'] as $metric) {
+                    if (is_array($metric) && ($metric['source'] ?? null) === 'model' && is_string($metric['resource'] ?? null) && isset($flat[$metric['resource']])) {
+                        $counts[$metric['resource']] = ($counts[$metric['resource']] ?? 0) + 1;
+                    }
+                }
+            }
+        }
+
+        if ($counts === []) {
+            return static::defaultWidgetResource();
+        }
+
+        arsort($counts);
+
+        return array_key_first($counts);
+    }
+
+    /**
+     * Deep-clones an existing tab (including all its sections and widgets) into a new tab.
+     */
+    public function duplicateTab(string $tabId): void
+    {
+        abort_unless(FilamentInsightsPlugin::get()->isManageable(), 403);
+
+        $tabs = $this->dashboardDocument()['tabs'];
+        $index = null;
+
+        foreach ($tabs as $i => $tab) {
+            if ($tab['id'] === $tabId) {
+                $index = $i;
+                break;
+            }
+        }
+
+        if ($index === null) {
+            return;
+        }
+
+        $source = $tabs[$index];
+        $copyLabel = Str::limit(trim($source['label']), 33, '').' (Copy)';
+        $copyId = $this->generateUniqueTabId($copyLabel, $tabs);
+
+        $copy = [
+            'id' => $copyId,
+            'label' => $copyLabel,
+            'icon' => $source['icon'],
+            'description' => $source['description'],
+            'show_date_filter' => (bool) ($source['show_date_filter'] ?? false),
+            'widgets' => $source['widgets'],
+        ];
+
+        array_splice($tabs, $index + 1, 0, [$copy]);
+        $this->activeTab = $copyId;
+
+        $this->persistTabs($tabs, true, "Tab \"{$copyLabel}\" created");
+    }
+
+    /**
+     * Removes a tab and all widgets inside it (blocked when only one tab remains).
+     */
+    public function deleteTabAction(): Action
+    {
+        return Action::make('deleteTab')
+            ->label('Delete tab')
+            ->color('danger')
+            ->requiresConfirmation()
+            ->modalHeading(function (array $arguments): string {
+                $tabId = (string) ($arguments['tab_id'] ?? $this->resolveActiveTabId());
+                foreach ($this->dashboardDocument()['tabs'] as $tab) {
+                    if ($tab['id'] === $tabId) {
+                        return "Delete \"{$tab['label']}\" tab?";
+                    }
+                }
+
+                return 'Delete tab?';
+            })
+            ->modalDescription(function (array $arguments): string {
+                $tabId = (string) ($arguments['tab_id'] ?? $this->resolveActiveTabId());
+                foreach ($this->dashboardDocument()['tabs'] as $tab) {
+                    if ($tab['id'] === $tabId) {
+                        $count = count(array_filter(
+                            $tab['widgets'],
+                            static fn (array $w): bool => ($w['type'] ?? null) !== 'section',
+                        ));
+
+                        if ($count === 0) {
+                            return "Remove the empty \"{$tab['label']}\" tab from this dashboard?";
+                        }
+
+                        $noun = $count === 1 ? 'widget' : 'widgets';
+
+                        return "This will permanently remove \"{$tab['label']}\" along with {$count} {$noun} inside it.";
+                    }
+                }
+
+                return 'Remove this tab from the dashboard?';
+            })
+            ->modalSubmitActionLabel('Delete tab')
+            ->visible(fn (): bool => FilamentInsightsPlugin::get()->isManageable() && count($this->dashboardDocument()['tabs']) > 1)
+            ->action(function (array $arguments): void {
+                abort_unless(FilamentInsightsPlugin::get()->isManageable(), 403);
+
+                $tabs = $this->dashboardDocument()['tabs'];
+                if (count($tabs) <= 1) {
+                    return;
+                }
+
+                $tabId = (string) ($arguments['tab_id'] ?? $this->resolveActiveTabId());
+                $index = null;
+                $label = 'Tab';
+
+                foreach ($tabs as $i => $tab) {
+                    if ($tab['id'] === $tabId) {
+                        $index = $i;
+                        $label = $tab['label'];
+                        break;
+                    }
+                }
+
+                if ($index === null) {
+                    return;
+                }
+
+                array_splice($tabs, $index, 1);
+
+                if ($this->resolveActiveTabId() === $tabId || $this->activeTab === $tabId) {
+                    $fallbackIndex = max(0, $index - 1);
+                    $this->activeTab = $tabs[$fallbackIndex]['id'] ?? self::DEFAULT_TAB_ID;
+                }
+
+                $this->persistTabs($tabs, true, "Tab \"{$label}\" deleted");
+            });
+    }
+
+    /**
+     * @param  list<array{id: string, label: string, icon: ?string, description: string, widgets: list<array<string, mixed>>}>  $tabs
+     */
+    protected function generateUniqueTabId(string $label, array $tabs, ?string $ignoreId = null): string
+    {
+        $base = Str::slug($label);
+        if ($base === '') {
+            $base = 'tab';
+        }
+
+        $existing = array_column($tabs, 'id');
+        if ($ignoreId !== null) {
+            $existing = array_values(array_filter($existing, static fn (string $id): bool => $id !== $ignoreId));
+        }
+
+        $candidate = $base;
+        $suffix = 2;
+        while (in_array($candidate, $existing, true)) {
+            $candidate = $base.'-'.$suffix;
+            $suffix++;
+        }
+
+        return $candidate;
+    }
+
+    /**
+     * Generates and normalizes widgets for a chosen template + one or more data sources.
+     *
+     * @param  string|array<int, mixed>|null  $resources
+     * @return list<array<string, mixed>>
+     */
+    protected function buildTemplateWidgets(string $templateId, string|array|null $resources): array
+    {
+        $rawList = is_array($resources) ? $resources : ($resources !== null ? [$resources] : []);
+        $resolvedList = [];
+
+        foreach ($rawList as $candidate) {
+            if (! is_string($candidate) || trim($candidate) === '') {
+                continue;
+            }
+
+            $resolved = $this->resolveFormResource($candidate);
+            if ($resolved !== null && ! in_array($resolved, $resolvedList, true)) {
+                $resolvedList[] = $resolved;
+            }
+        }
+
+        if ($resolvedList === []) {
+            $resolvedList = [$this->resolveFormResource(null)];
+        }
+
+        $flatSources = static::getFlatDataSources();
+        $sources = [];
+
+        foreach ($resolvedList as $resolved) {
+            $sources[] = [
+                'resource' => $resolved,
+                'insights' => $this->insightQueryFor($resolved),
+                'label' => ($resolved !== null && isset($flatSources[$resolved]))
+                    ? $flatSources[$resolved]
+                    : 'Records',
+            ];
+        }
+
+        $generated = InsightTemplate::buildForMultiple($templateId, $sources);
+
+        if ($generated === []) {
+            return [];
+        }
+
+        return array_map(
+            fn (array $item): array => $this->normalizeWidget($item),
+            $generated,
+        );
+    }
+
+    /**
      * One key per saved widget: its content hash, plus a count for identical copies. Free of position,
      * so a reordered widget keeps its mounted component; tied to content, so an edited one remounts.
      *
@@ -563,140 +1926,13 @@ trait InteractsWithInsightsDashboard
                 ->label(fn (): string => $this->previewing ? 'Exit preview' : 'Preview')
                 ->icon(fn (): string => $this->previewing ? 'heroicon-o-eye-slash' : 'heroicon-o-eye')
                 ->color(fn (): string => $this->previewing ? 'warning' : 'gray')
-                ->visible(fn (): bool => FilamentInsightsPlugin::get()->isManageable() && filled($this->dashboardWidgets()))
+                ->visible(fn (): bool => FilamentInsightsPlugin::get()->isManageable() && $this->hasAnyDashboardWidgets())
                 ->action(function (): void {
                     abort_unless(FilamentInsightsPlugin::get()->isManageable(), 403);
 
                     $this->previewing = ! $this->previewing;
-                }),
-
-            Action::make('useTemplate')
-                ->label('Templates')
-                ->icon('heroicon-o-rectangle-stack')
-                ->color('gray')
-                ->visible(fn (): bool => FilamentInsightsPlugin::get()->isManageable() && ! $this->previewing)
-                ->slideOver()
-                ->modalHeading('Apply a dashboard template')
-                ->modalDescription('Drop in a pre-made section or full observatory layout tailored automatically to your dataset.')
-                ->modalWidth('2xl')
-                ->modalSubmitActionLabel('Apply template')
-                ->fillForm(fn (): array => [
-                    'template' => array_key_first(InsightTemplate::all()) ?? 'observatory',
-                    'resource' => static::defaultWidgetResource(),
-                    'mode' => filled($this->dashboardWidgets()) ? 'append' : 'replace',
-                ])
-                ->form(fn (): array => $this->templateFields())
-                ->action(function (array $data): void {
-                    abort_unless(FilamentInsightsPlugin::get()->isManageable(), 403);
-
-                    $templateId = (string) ($data['template'] ?? '');
-                    $resource = $this->resolveFormResource(is_string($data['resource'] ?? null) ? $data['resource'] : null);
-                    $insights = $this->insightQueryFor($resource);
-                    $flatSources = static::getFlatDataSources();
-                    $sourceLabel = ($resource !== null && isset($flatSources[$resource]))
-                        ? $flatSources[$resource]
-                        : 'Records';
-
-                    $generated = InsightTemplate::build($templateId, $resource, $insights, $sourceLabel);
-
-                    if ($generated === []) {
-                        return;
-                    }
-
-                    $normalized = array_map(
-                        fn (array $item): array => $this->normalizeWidget($item),
-                        $generated,
-                    );
-
-                    $mode = (string) ($data['mode'] ?? 'append');
-                    $widgets = $mode === 'replace'
-                        ? $normalized
-                        : [...$this->dashboardWidgets(), ...$normalized];
-
-                    $sectionCount = count(array_filter($normalized, fn (array $w): bool => ($w['type'] ?? null) === 'section'));
-                    $widgetCount = count($normalized) - $sectionCount;
-                    $parts = array_filter([
-                        $sectionCount > 0 ? $sectionCount.' '.($sectionCount === 1 ? 'section' : 'sections') : null,
-                        $widgetCount > 0 ? $widgetCount.' '.($widgetCount === 1 ? 'widget' : 'widgets') : null,
-                    ]);
-
-                    $this->persistWidgets($widgets, 'Template applied — '.implode(' & ', $parts).' added');
-                }),
-
-            Action::make('addSection')
-                ->label('Add section')
-                ->icon('heroicon-o-rectangle-group')
-                ->color('gray')
-                ->visible(fn (): bool => FilamentInsightsPlugin::get()->isManageable() && ! $this->previewing)
-                ->slideOver()
-                ->modalHeading('Add a dashboard section')
-                ->modalDescription('Group related widgets under a clear title and short description.')
-                ->modalWidth('lg')
-                ->modalSubmitActionLabel('Add section')
-                ->form(fn (): array => $this->sectionOnlyFields())
-                ->action(function (array $data): void {
-                    abort_unless(FilamentInsightsPlugin::get()->isManageable(), 403);
-
-                    $placement = (string) ($data['placement'] ?? 'bottom');
-                    $section = $this->normalizeWidget(['type' => 'section', ...$data]);
-                    $widgets = $this->dashboardWidgets();
-
-                    if ($placement === 'top') {
-                        array_unshift($widgets, $section);
-                    } else {
-                        $widgets[] = $section;
-                    }
-
-                    $this->persistWidgets($widgets, 'Section added');
-                }),
-
-            Action::make('addWidget')
-                ->label('Add widget')
-                ->icon('heroicon-o-plus')
-                ->color('primary')
-                ->visible(fn (): bool => FilamentInsightsPlugin::get()->isManageable() && ! $this->previewing)
-                ->slideOver()
-                ->modalHeading('Add a dashboard widget')
-                ->modalDescription('Pick a data source and quick-start style, or customize every option below.')
-                ->modalWidth('2xl')
-                ->modalSubmitActionLabel('Add to dashboard')
-                ->fillForm(function (array $arguments): array {
-                    $state = [
-                        'show_insight' => true,
-                    ];
-
-                    if (static::isMultiResource() && static::defaultWidgetResource() !== null) {
-                        $state['resource'] = static::defaultWidgetResource();
-                    }
-
-                    $sectionKey = $arguments['section_key'] ?? null;
-                    if (filled($sectionKey)) {
-                        $state['section_key'] = (string) $sectionKey;
-                    }
-
-                    return $state;
-                })
-                ->form(fn (): array => $this->widgetFields(
-                    includeSection: false,
-                    includeQuickStart: true,
-                    includeSectionPlacement: true,
-                    forEdit: false,
-                    groupedInSections: true,
-                ))
-                ->action(function (array $data, array $arguments): void {
-                    abort_unless(FilamentInsightsPlugin::get()->isManageable(), 403);
-
-                    $targetSection = $data['section_key'] ?? ($arguments['section_key'] ?? null);
-                    $widget = $this->normalizeWidget($data);
-                    $widgets = $this->dashboardWidgets();
-
-                    if (filled($targetSection) && ($insertAt = $this->sectionInsertIndex($widgets, (string) $targetSection)) !== null) {
-                        array_splice($widgets, $insertAt, 0, [$widget]);
-                    } else {
-                        $widgets[] = $widget;
-                    }
-
-                    $this->persistWidgets($widgets, 'Widget added');
+                    $this->cachedVisibleTabs = [];
+                    $this->cachedWidgets = null;
                 }),
 
             Action::make('editDashboard')
@@ -733,32 +1969,268 @@ trait InteractsWithInsightsDashboard
 
                     $this->persistWidgets($widgets, 'Dashboard saved');
                 }),
+
+            ActionGroup::make([
+                Action::make('addWidget')
+                    ->label('Add widget')
+                    ->icon('heroicon-o-plus')
+                    ->color('primary')
+                    ->visible(fn (): bool => FilamentInsightsPlugin::get()->isManageable() && ! $this->previewing)
+                    ->slideOver()
+                    ->modalHeading('Add a dashboard widget')
+                    ->modalDescription('Pick a data source and quick-start style, or customize every option below.')
+                    ->modalWidth('2xl')
+                    ->modalSubmitActionLabel('Add to dashboard')
+                    ->fillForm(function (array $arguments): array {
+                        $state = [
+                            'show_insight' => true,
+                        ];
+
+                        if (static::isMultiResource() && static::defaultWidgetResource() !== null) {
+                            $state['resource'] = static::defaultWidgetResource();
+                        }
+
+                        $sectionKey = $arguments['section_key'] ?? null;
+                        if (filled($sectionKey)) {
+                            $state['section_key'] = (string) $sectionKey;
+                        }
+
+                        return $state;
+                    })
+                    ->form(fn (): array => $this->widgetFields(
+                        includeSection: false,
+                        includeQuickStart: true,
+                        includeSectionPlacement: true,
+                        forEdit: false,
+                        groupedInSections: true,
+                    ))
+                    ->action(function (array $data, array $arguments): void {
+                        abort_unless(FilamentInsightsPlugin::get()->isManageable(), 403);
+
+                        $targetSection = $data['section_key'] ?? ($arguments['section_key'] ?? null);
+                        $widget = $this->normalizeWidget($data);
+                        $widgets = $this->dashboardWidgets();
+
+                        if (filled($targetSection) && ($insertAt = $this->sectionInsertIndex($widgets, (string) $targetSection)) !== null) {
+                            array_splice($widgets, $insertAt, 0, [$widget]);
+                        } else {
+                            $widgets[] = $widget;
+                        }
+
+                        $this->persistWidgets($widgets, 'Widget added');
+                    }),
+
+                Action::make('addSection')
+                    ->label('Add section')
+                    ->icon('heroicon-o-rectangle-group')
+                    ->visible(fn (): bool => FilamentInsightsPlugin::get()->isManageable() && ! $this->previewing)
+                    ->slideOver()
+                    ->modalHeading('Add a dashboard section')
+                    ->modalDescription('Group related widgets under a clear title and short description.')
+                    ->modalWidth('lg')
+                    ->modalSubmitActionLabel('Add section')
+                    ->form(fn (): array => $this->sectionOnlyFields())
+                    ->action(function (array $data): void {
+                        abort_unless(FilamentInsightsPlugin::get()->isManageable(), 403);
+
+                        $placement = (string) ($data['placement'] ?? 'bottom');
+                        $section = $this->normalizeWidget(['type' => 'section', ...$data]);
+                        $widgets = $this->dashboardWidgets();
+
+                        if ($placement === 'top') {
+                            array_unshift($widgets, $section);
+                        } else {
+                            $widgets[] = $section;
+                        }
+
+                        $this->persistWidgets($widgets, 'Section added');
+                    }),
+
+                Action::make('useTemplate')
+                    ->label('Templates')
+                    ->icon('heroicon-o-rectangle-stack')
+                    ->visible(fn (): bool => FilamentInsightsPlugin::get()->isManageable() && ! $this->previewing)
+                    ->slideOver()
+                    ->modalHeading('Apply a dashboard template')
+                    ->modalDescription('Drop in a pre-made section, your own saved layout, or a full observatory into the current tab — or launch it as a brand-new tab.')
+                    ->modalWidth('2xl')
+                    ->modalSubmitActionLabel('Apply template')
+                    ->extraModalFooterActions([
+                        Action::make('saveCurrentTabTemplate')
+                            ->label('Save current tab')
+                            ->icon('heroicon-o-bookmark-square')
+                            ->color('gray')
+                            ->visible(fn (): bool => filled($this->dashboardWidgets()))
+                            ->action(fn () => $this->replaceMountedAction('saveTabAsTemplate')),
+                        Action::make('manageSavedTemplates')
+                            ->label('Delete saved')
+                            ->icon('heroicon-o-trash')
+                            ->color('danger')
+                            ->visible(fn (): bool => InsightTemplate::saved() !== [])
+                            ->action(fn () => $this->replaceMountedAction('deleteSavedTemplate')),
+                    ])
+                    ->fillForm(fn (): array => [
+                        'template' => array_key_first(InsightTemplate::all()) ?? 'observatory',
+                        'resources' => static::defaultWidgetResource() !== null ? [static::defaultWidgetResource()] : [],
+                        'mode' => filled($this->dashboardWidgets()) ? 'append' : 'replace',
+                    ])
+                    ->form(fn (): array => $this->templateFields())
+                    ->action(function (array $data): void {
+                        abort_unless(FilamentInsightsPlugin::get()->isManageable(), 403);
+
+                        $templateId = (string) ($data['template'] ?? '');
+                        $normalized = $this->buildTemplateWidgets(
+                            $templateId,
+                            $data['resources'] ?? ($data['resource'] ?? null),
+                        );
+
+                        if ($normalized === []) {
+                            return;
+                        }
+
+                        $mode = (string) ($data['mode'] ?? 'append');
+
+                        if ($mode === 'new_tab') {
+                            $templates = InsightTemplate::all();
+                            $fallbackLabel = (string) ($templates[$templateId]['name'] ?? 'New Tab');
+                            $tabLabel = trim((string) ($data['new_tab_label'] ?? ''));
+                            if ($tabLabel === '') {
+                                $tabLabel = Str::limit($fallbackLabel, 40, '');
+                            }
+
+                            $tabs = $this->dashboardDocument()['tabs'];
+                            $newId = $this->generateUniqueTabId($tabLabel, $tabs);
+                            $tabs[] = [
+                                'id' => $newId,
+                                'label' => $tabLabel,
+                                'icon' => null,
+                                'description' => '',
+                                'show_date_filter' => InsightTemplate::recommendsDateFilter($templateId),
+                                'widgets' => $normalized,
+                            ];
+
+                            $this->activeTab = $newId;
+                            $this->persistTabs($tabs, true, "Tab \"{$tabLabel}\" created from template");
+
+                            return;
+                        }
+
+                        $widgets = $mode === 'replace'
+                            ? $normalized
+                            : [...$this->dashboardWidgets(), ...$normalized];
+
+                        $sectionCount = count(array_filter($normalized, fn (array $w): bool => ($w['type'] ?? null) === 'section'));
+                        $widgetCount = count($normalized) - $sectionCount;
+                        $parts = array_filter([
+                            $sectionCount > 0 ? $sectionCount.' '.($sectionCount === 1 ? 'section' : 'sections') : null,
+                            $widgetCount > 0 ? $widgetCount.' '.($widgetCount === 1 ? 'widget' : 'widgets') : null,
+                        ]);
+                        $toast = 'Template applied — '.implode(' & ', $parts).' added';
+
+                        if (InsightTemplate::recommendsDateFilter($templateId)) {
+                            $doc = $this->dashboardDocument();
+                            $tabs = $doc['tabs'];
+                            $activeId = $this->resolveActiveTabId();
+
+                            foreach ($tabs as $idx => $tab) {
+                                if ($tab['id'] === $activeId) {
+                                    $tabs[$idx]['widgets'] = array_values($widgets);
+                                    $tabs[$idx]['show_date_filter'] = true;
+                                    break;
+                                }
+                            }
+
+                            $this->persistTabs($tabs, true, $toast);
+
+                            return;
+                        }
+
+                        $this->persistWidgets($widgets, $toast);
+                    }),
+            ])
+                ->label('Add')
+                ->icon('heroicon-o-plus')
+                ->button()
+                ->color('primary')
+                ->visible(fn (): bool => FilamentInsightsPlugin::get()->isManageable() && ! $this->previewing),
         ];
     }
 
     /**
-     * Form fields for the "Templates" slide-over gallery.
+     * Reusable template gallery + data source fields shared by both
+     * the "Templates" slide-over and the "+ New tab" composer.
      *
      * @return array<int, mixed>
      */
-    protected function templateFields(): array
+    protected function templateSelectionFields(): array
     {
         $templates = InsightTemplate::all();
-        $options = [];
-        $icons = [];
+        $scopeOptions = ['all' => 'All ('.count($templates).')'];
+        $scopeCounts = [];
 
-        foreach ($templates as $id => $tpl) {
-            $options[$id] = $tpl['name'];
-            $icons[$id] = $tpl['icon'];
+        foreach ($templates as $tpl) {
+            $scope = (string) ($tpl['scope'] ?? 'Custom');
+            $scopeCounts[$scope] = ($scopeCounts[$scope] ?? 0) + 1;
         }
 
+        foreach ($scopeCounts as $scope => $count) {
+            $scopeOptions[$scope] = "{$scope} ({$count})";
+        }
+
+        $filterByScope = static function (?string $scope) use ($templates): array {
+            if ($scope === null || $scope === '' || $scope === 'all') {
+                return $templates;
+            }
+
+            return array_filter(
+                $templates,
+                static fn (array $tpl): bool => ($tpl['scope'] ?? '') === $scope,
+            );
+        };
+
         $fields = [
+            ToggleButtons::make('template_scope')
+                ->label('Browse by type')
+                ->options($scopeOptions)
+                ->default('all')
+                ->grouped()
+                ->live()
+                ->dehydrated(false)
+                ->afterStateUpdated(function (?string $state, $get, $set) use ($filterByScope): void {
+                    $matching = $filterByScope($state);
+                    $current = (string) ($get('template') ?? '');
+
+                    if ($matching !== [] && ! array_key_exists($current, $matching)) {
+                        $set('template', array_key_first($matching));
+                    }
+                })
+                ->columnSpanFull(),
+
             ToggleButtons::make('template')
                 ->label('Choose a template')
-                ->options($options)
-                ->icons($icons)
+                ->options(function ($get) use ($filterByScope): array {
+                    $options = [];
+                    foreach ($filterByScope(is_string($get('template_scope') ?? null) ? $get('template_scope') : 'all') as $id => $tpl) {
+                        $options[$id] = new HtmlString(
+                            '<span class="fi-insights-tile-copy">'
+                            .'<span class="fi-insights-tile-title">'.e($tpl['name']).'</span>'
+                            .'<span class="fi-insights-tile-desc">'.e($tpl['description']).'</span>'
+                            .'</span>'
+                        );
+                    }
+
+                    return $options;
+                })
+                ->icons(function ($get) use ($filterByScope): array {
+                    $icons = [];
+                    foreach ($filterByScope(is_string($get('template_scope') ?? null) ? $get('template_scope') : 'all') as $id => $tpl) {
+                        $icons[$id] = $tpl['icon'];
+                    }
+
+                    return $icons;
+                })
                 ->extraAttributes(['class' => 'fi-insights-square-tiles fi-insights-template-tiles'])
-                ->default(array_key_first($options) ?? 'observatory')
+                ->default(array_key_first($templates) ?? 'observatory')
                 ->required()
                 ->live()
                 ->columnSpanFull(),
@@ -772,13 +2244,36 @@ trait InteractsWithInsightsDashboard
                         return new HtmlString('');
                     }
 
+                    $datePill = ! empty($tpl['recommends_date_filter'])
+                        ? '<span style="font-size: 0.68rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; padding: 0.1rem 0.45rem; border-radius: 9999px; background: color-mix(in srgb, var(--primary-500, #229A6D) 18%, transparent); color: var(--primary-600, #1F6E50);">Includes date filter</span>'
+                        : '';
+
+                    $includes = is_array($tpl['includes'] ?? null) && $tpl['includes'] !== []
+                        ? $tpl['includes']
+                        : (is_array($tpl['widgets'] ?? null) ? InsightTemplate::summarizeWidgets($tpl['widgets']) : []);
+
+                    $includesHtml = '';
+                    if ($includes !== []) {
+                        $chips = implode('', array_map(
+                            static fn (string $chip): string => '<span style="display: inline-flex; align-items: center; font-size: 0.72rem; font-weight: 600; padding: 0.14rem 0.5rem; border-radius: 0.45rem; border: 1px solid color-mix(in srgb, currentColor 14%, transparent); background: color-mix(in srgb, currentColor 5%, transparent);">'.e($chip).'</span>',
+                            $includes,
+                        ));
+
+                        $includesHtml = '<div style="margin-top: 0.55rem; padding-top: 0.5rem; border-top: 1px dashed color-mix(in srgb, currentColor 12%, transparent); display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem;">'
+                            .'<span style="font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.65; margin-right: 0.15rem;">Widgets added:</span>'
+                            .$chips
+                            .'</div>';
+                    }
+
                     return new HtmlString(
                         '<div style="padding: 0.75rem 0.95rem; border-radius: 0.65rem; border: 1px solid color-mix(in srgb, currentColor 14%, transparent); background: color-mix(in srgb, currentColor 4%, transparent); font-size: 0.84rem; line-height: 1.45;">'
-                        .'<div style="display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.25rem;">'
+                        .'<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 0.25rem;">'
                         .'<strong>'.e($tpl['name']).'</strong>'
                         .'<span style="font-size: 0.68rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; padding: 0.1rem 0.45rem; border-radius: 9999px; background: color-mix(in srgb, currentColor 10%, transparent);">'.e($tpl['scope']).'</span>'
+                        .$datePill
                         .'</div>'
                         .'<div style="opacity: 0.78;">'.e($tpl['description']).'</div>'
+                        .$includesHtml
                         .'</div>'
                     );
                 })
@@ -786,35 +2281,71 @@ trait InteractsWithInsightsDashboard
         ];
 
         if (static::isMultiResource()) {
-            $fields[] = Select::make('resource')
-                ->label('Primary data source')
-                ->helperText('Widgets in this template will automatically inspect and bind to this dataset.')
+            $fields[] = Select::make('resources')
+                ->label('Data sources')
+                ->helperText('Pick one or more models. Selecting multiple datasets automatically generates a combined multi-dataset layout.')
+                ->multiple()
                 ->options(static::getDataSources())
                 ->in(array_keys(static::getFlatDataSources()))
-                ->default(static::defaultWidgetResource())
+                ->default(static::defaultWidgetResource() !== null ? [static::defaultWidgetResource()] : [])
                 ->native(false)
                 ->searchable()
                 ->required()
                 ->columnSpanFull();
         }
 
-        if (filled($this->dashboardWidgets())) {
-            $fields[] = ToggleButtons::make('mode')
-                ->label('How to apply')
-                ->options([
-                    'append' => 'Add below existing widgets',
-                    'replace' => 'Replace current dashboard',
-                ])
-                ->icons([
-                    'append' => 'heroicon-m-plus',
-                    'replace' => 'heroicon-m-arrow-path',
-                ])
-                ->helperText('Add keeps everything currently on your dashboard; Replace clears the page first.')
-                ->default('append')
-                ->grouped()
-                ->required()
-                ->columnSpanFull();
-        }
+        return $fields;
+    }
+
+    /**
+     * Form fields for the "Templates" slide-over gallery.
+     *
+     * @return array<int, mixed>
+     */
+    protected function templateFields(): array
+    {
+        $fields = $this->templateSelectionFields();
+        $hasCurrentWidgets = filled($this->dashboardWidgets());
+
+        $modeOptions = $hasCurrentWidgets
+            ? [
+                'append' => 'Add to current tab',
+                'replace' => 'Replace current tab',
+                'new_tab' => 'Create as new tab',
+            ]
+            : [
+                'replace' => 'Apply to current tab',
+                'new_tab' => 'Create as new tab',
+            ];
+
+        $modeIcons = $hasCurrentWidgets
+            ? [
+                'append' => 'heroicon-m-plus',
+                'replace' => 'heroicon-m-arrow-path',
+                'new_tab' => 'heroicon-m-folder-plus',
+            ]
+            : [
+                'replace' => 'heroicon-m-sparkles',
+                'new_tab' => 'heroicon-m-folder-plus',
+            ];
+
+        $fields[] = ToggleButtons::make('mode')
+            ->label('Where to apply')
+            ->options($modeOptions)
+            ->icons($modeIcons)
+            ->helperText('Add keeps existing widgets, Replace clears this tab first, or spin up a fresh tab at the top.')
+            ->default($hasCurrentWidgets ? 'append' : 'replace')
+            ->grouped()
+            ->live()
+            ->required()
+            ->columnSpanFull();
+
+        $fields[] = TextInput::make('new_tab_label')
+            ->label('New tab name (optional)')
+            ->placeholder('Defaults to the template name')
+            ->maxLength(40)
+            ->visible(fn ($get): bool => ($get('mode') ?? null) === 'new_tab')
+            ->columnSpanFull();
 
         return $fields;
     }
@@ -862,6 +2393,41 @@ trait InteractsWithInsightsDashboard
                 ])
                 ->inline(),
 
+            ToggleButtons::make('align')
+                ->label('Horizontal alignment')
+                ->options(self::ALIGNS)
+                ->default('left')
+                ->grouped(),
+
+            ToggleButtons::make('vpadding')
+                ->label('Vertical padding')
+                ->helperText('Adjusts top and bottom spacing only (never affects horizontal width).')
+                ->options(self::VPADDINGS)
+                ->default('default')
+                ->grouped(),
+
+            ToggleButtons::make('divider')
+                ->label('Horizontal line')
+                ->helperText('Optional hairline divider above or below the section heading.')
+                ->options(self::SECTION_DIVIDERS)
+                ->default('none')
+                ->grouped()
+                ->live(),
+
+            ToggleButtons::make('divider_weight')
+                ->label('Line thickness')
+                ->options(self::SECTION_DIVIDER_WEIGHTS)
+                ->default('thin')
+                ->grouped()
+                ->visible(fn ($get): bool => ($get('divider') ?? 'none') !== 'none'),
+
+            ToggleButtons::make('divider_opacity')
+                ->label('Line opacity')
+                ->options(self::SECTION_DIVIDER_OPACITIES)
+                ->default('default')
+                ->grouped()
+                ->visible(fn ($get): bool => ($get('divider') ?? 'none') !== 'none'),
+
             Toggle::make('collapsible')
                 ->label('Allow viewers to collapse this section')
                 ->default(false)
@@ -892,14 +2458,30 @@ trait InteractsWithInsightsDashboard
      */
     protected function sectionPlacementFields(bool $forEdit = false): array
     {
-        $sections = $this->sectionOptions();
+        $fields = [];
 
-        if ($sections === []) {
-            return [];
+        if ($forEdit) {
+            $tabs = $this->dashboardTabs();
+
+            if (count($tabs) > 1) {
+                $tabOptions = [];
+                foreach ($tabs as $tab) {
+                    $tabOptions[$tab['id']] = $tab['label'];
+                }
+
+                $fields[] = Select::make('tab_id')
+                    ->label('Tab / Page')
+                    ->options($tabOptions)
+                    ->native(false)
+                    ->helperText('Move this item to another dashboard tab.')
+                    ->columnSpanFull();
+            }
         }
 
-        return [
-            Select::make('section_key')
+        $sections = $this->sectionOptions();
+
+        if ($sections !== []) {
+            $fields[] = Select::make('section_key')
                 ->label($forEdit ? 'Section' : 'Place in section')
                 ->options($sections)
                 ->native(false)
@@ -908,8 +2490,10 @@ trait InteractsWithInsightsDashboard
                     ? 'Move this widget into a section, or leave empty to place it outside sections.'
                     : 'Drops the new widget directly inside the chosen section.')
                 ->visible(fn ($get): bool => $get('type') !== 'section')
-                ->columnSpanFull(),
-        ];
+                ->columnSpanFull();
+        }
+
+        return $fields;
     }
 
     /**
@@ -976,6 +2560,7 @@ trait InteractsWithInsightsDashboard
                         'kpi' => (function () use ($set, $modelPlural, $hasLabel): void {
                             $set('type', 'stat');
                             $set('span', 3);
+                            $set('padding', 'none');
                             $set('aggregate', 'count');
                             $set('date_column', null);
                             $set('range', null);
@@ -988,6 +2573,7 @@ trait InteractsWithInsightsDashboard
                             $set('type', 'chart');
                             $set('chart', 'line');
                             $set('span', 8);
+                            $set('padding', 'default');
                             $set('aggregate', 'count');
                             $set('group_by', '@day');
                             $set('date_column', $firstDate);
@@ -1000,6 +2586,7 @@ trait InteractsWithInsightsDashboard
                             $set('type', 'chart');
                             $set('chart', 'bar');
                             $set('span', 6);
+                            $set('padding', 'default');
                             $set('aggregate', 'count');
                             $set('group_by', $firstGroup);
                             $set('limit', 10);
@@ -1011,6 +2598,7 @@ trait InteractsWithInsightsDashboard
                             $set('type', 'chart');
                             $set('chart', 'doughnut');
                             $set('span', 6);
+                            $set('padding', 'default');
                             $set('aggregate', 'count');
                             $set('group_by', $firstGroup);
                             $set('limit', 8);
@@ -1022,6 +2610,7 @@ trait InteractsWithInsightsDashboard
                             $set('type', 'table');
                             $set('table_mode', 'records');
                             $set('span', 12);
+                            $set('padding', 'default');
                             $set('columns', $insights->defaultDisplayColumns(4));
                             $set('sort_by', null);
                             $set('sort_direction', 'desc');
@@ -1082,17 +2671,24 @@ trait InteractsWithInsightsDashboard
             ->content(fn ($get): HtmlString => $this->renderPreview($get, $timeline, $custom))
             ->columnSpanFull();
 
+        $tileLabel = static fn (string $title, string $description): HtmlString => new HtmlString(
+            '<span class="fi-insights-tile-copy">'
+            .'<span class="fi-insights-tile-title">'.e($title).'</span>'
+            .'<span class="fi-insights-tile-desc">'.e($description).'</span>'
+            .'</span>'
+        );
+
         $basicsFields = [
             ToggleButtons::make('type')
                 ->label('Widget type')
                 ->options(array_filter([
-                    'stat' => 'KPI Stat',
-                    'chart' => 'Chart',
-                    'table' => 'Table',
-                    'hero' => 'Hero / Header',
-                    'note' => 'Note / Footer',
-                    'section' => $includeSection ? 'Section' : null,
-                    'widget' => $custom ? 'Custom widget' : null,
+                    'stat' => $tileLabel('KPI Stat', 'Single headline metric with icon and period comparison'),
+                    'chart' => $tileLabel('Chart', 'Bars, lines, donuts, breakdowns, and metric cards'),
+                    'table' => $tileLabel('Table', 'Searchable record directory or grouped summary'),
+                    'hero' => $tileLabel('Hero / Header', 'Full-width banner with headline and live counters'),
+                    'note' => $tileLabel('Note / Footer', 'Callout box, subheader, or methodology footnote'),
+                    'section' => $includeSection ? $tileLabel('Section', 'Collapsible heading with optional divider lines') : null,
+                    'widget' => $custom ? $tileLabel('Custom widget', 'Embed a registered Livewire or Filament widget') : null,
                 ]))
                 ->icons([
                     'stat' => 'heroicon-m-hashtag',
@@ -1131,6 +2727,13 @@ trait InteractsWithInsightsDashboard
                         if (blank($get('note_style'))) {
                             $set('note_style', 'callout');
                         }
+                    }
+
+                    if ($state !== 'section' && in_array($get('padding'), [null, '', 'none', 'default'], true)) {
+                        $set('padding', static::defaultWidgetPadding([
+                            'type' => $state ?? 'stat',
+                            'chart' => $get('chart') ?? 'bar',
+                        ]));
                     }
                 })
                 ->columnSpanFull(),
@@ -1179,6 +2782,15 @@ trait InteractsWithInsightsDashboard
                 ->visible($isHero)
                 ->columnSpanFull(),
 
+            ToggleButtons::make('size')
+                ->label('Text size')
+                ->helperText('Scales headline, subtitle, and metric typography horizontally with widget width.')
+                ->options(InsightHero::SIZES)
+                ->default('md')
+                ->grouped()
+                ->visible($isHero)
+                ->columnSpanFull(),
+
             ToggleButtons::make('note_style')
                 ->label('Note style')
                 ->options(InsightNote::STYLES)
@@ -1186,7 +2798,7 @@ trait InteractsWithInsightsDashboard
                 ->grouped()
                 ->live()
                 ->afterStateUpdated(function (?string $state, $set): void {
-                    if ($state === 'subheader') {
+                    if (in_array($state, ['subheader', 'footer'], true)) {
                         $set('surface', 'transparent');
                     } elseif ($state === 'callout') {
                         $set('surface', 'solid');
@@ -1527,6 +3139,14 @@ trait InteractsWithInsightsDashboard
                 ->extraAttributes(['class' => 'fi-insights-square-tiles'])
                 ->required()
                 ->live()
+                ->afterStateUpdated(function (?string $state, $get, $set): void {
+                    if (in_array($get('padding'), [null, '', 'none', 'default'], true)) {
+                        $set('padding', static::defaultWidgetPadding([
+                            'type' => 'chart',
+                            'chart' => $state ?? 'bar',
+                        ]));
+                    }
+                })
                 ->visible($isChart)
                 ->columnSpanFull(),
 
@@ -1609,7 +3229,7 @@ trait InteractsWithInsightsDashboard
                 ->native(false)
                 ->placeholder('All time (no limit)')
                 ->helperText(fn ($get): string => $isStat($get)
-                    ? 'Pick a window to add a % comparison and sparkline, or choose All time to remove day limits.'
+                    ? 'Pick a window to add a % comparison vs previous period, or choose All time to remove day limits.'
                     : 'Limits the widget to this window, or choose All time to include all dates.')
                 ->live()
                 ->visible(fn ($get): bool => $isData($get) && filled($get('date_column'))),
@@ -1643,6 +3263,103 @@ trait InteractsWithInsightsDashboard
                 ->default('solid')
                 ->grouped()
                 ->visible(fn ($get): bool => ! $isSection($get))
+                ->columnSpanFull(),
+
+            ToggleButtons::make('padding')
+                ->label('Widget padding')
+                ->helperText('Adjust outer spacing around the widget itself without changing inner data spacing.')
+                ->options(self::PADDINGS)
+                ->default('none')
+                ->grouped()
+                ->visible(fn ($get): bool => ! $isSection($get))
+                ->columnSpanFull(),
+
+            ToggleButtons::make('vpadding')
+                ->label('Vertical padding')
+                ->helperText('Adjusts top and bottom spacing only (never affects horizontal width).')
+                ->options(self::VPADDINGS)
+                ->default('default')
+                ->grouped()
+                ->visible(fn ($get): bool => ($get('type') ?? 'stat') !== 'stat')
+                ->columnSpanFull(),
+
+            ToggleButtons::make('divider')
+                ->label('Horizontal line')
+                ->helperText('Optional hairline divider above or below the section heading.')
+                ->options(self::SECTION_DIVIDERS)
+                ->default('none')
+                ->grouped()
+                ->live()
+                ->visible($isSection)
+                ->columnSpanFull(),
+
+            ToggleButtons::make('divider_weight')
+                ->label('Line thickness')
+                ->options(self::SECTION_DIVIDER_WEIGHTS)
+                ->default('thin')
+                ->grouped()
+                ->visible(fn ($get): bool => $isSection($get) && ($get('divider') ?? 'none') !== 'none')
+                ->columnSpanFull(),
+
+            ToggleButtons::make('divider_opacity')
+                ->label('Line opacity')
+                ->options(self::SECTION_DIVIDER_OPACITIES)
+                ->default('default')
+                ->grouped()
+                ->visible(fn ($get): bool => $isSection($get) && ($get('divider') ?? 'none') !== 'none')
+                ->columnSpanFull(),
+
+            ToggleButtons::make('height')
+                ->label('Widget height')
+                ->helperText('Match vertical proportions across side-by-side charts and tables.')
+                ->options(self::HEIGHTS)
+                ->default('default')
+                ->grouped()
+                ->visible(fn ($get): bool => in_array($get('type') ?? null, ['chart', 'table'], true))
+                ->columnSpanFull(),
+
+            ToggleButtons::make('border')
+                ->label('Border style')
+                ->options(self::BORDERS)
+                ->default('default')
+                ->grouped()
+                ->visible(fn ($get): bool => ! $isSection($get))
+                ->columnSpanFull(),
+
+            ToggleButtons::make('radius')
+                ->label('Corner radius')
+                ->options(self::RADII)
+                ->default('default')
+                ->grouped()
+                ->visible(fn ($get): bool => ! $isSection($get))
+                ->columnSpanFull(),
+
+            ToggleButtons::make('align')
+                ->label('Horizontal alignment')
+                ->options(self::ALIGNS)
+                ->icons([
+                    'left' => 'heroicon-m-bars-3-bottom-left',
+                    'center' => 'heroicon-m-bars-3',
+                    'right' => 'heroicon-m-bars-3-bottom-right',
+                ])
+                ->default('left')
+                ->grouped(),
+
+            ToggleButtons::make('valign')
+                ->label('Vertical alignment')
+                ->helperText('Align content vertically when paired side-by-side with taller widgets.')
+                ->options(self::VALIGNS)
+                ->default('top')
+                ->grouped()
+                ->visible(fn ($get): bool => ! $isSection($get)),
+
+            Select::make('palette')
+                ->label('Chart color palette')
+                ->helperText('Curated color theme for multi-series charts, donuts, and metric cards.')
+                ->options(InsightChart::PALETTE_LABELS)
+                ->default('default')
+                ->native(false)
+                ->visible(fn ($get): bool => ($get('type') ?? null) === 'chart')
                 ->columnSpanFull(),
 
             ...($includeSectionPlacement ? $this->sectionPlacementFields(forEdit: $forEdit) : []),
@@ -2184,19 +3901,85 @@ trait InteractsWithInsightsDashboard
     }
 
     /**
-     * @param  list<array<string, mixed>>  $widgets
+     * Persists the full tabbed dashboard document atomically (keeps a legacy flat list
+     * when only a single unmodified default tab exists, for 100% backward compatibility).
+     *
+     * @param  list<array{id: string, label: string, icon: ?string, description: string, widgets: list<array<string, mixed>>}>  $tabs
      */
-    protected function persistWidgets(array $widgets, string $toast): void
-    {
+    protected function persistTabs(
+        array $tabs,
+        bool $explicit,
+        ?string $toast = null,
+        bool $skipRender = false,
+        ?string $tabSurface = null,
+    ): void {
+        $tabs = array_values($tabs);
+        $resolvedSurface = ($tabSurface !== null && array_key_exists($tabSurface, self::SURFACES))
+            ? $tabSurface
+            : $this->dashboardDocument()['tab_surface'];
+
+        $hasDateFilter = (bool) ($tabs[0]['show_date_filter'] ?? false);
+        $payload = (! $explicit && count($tabs) === 1 && $resolvedSurface === 'frosted' && ! $hasDateFilter)
+            ? array_values($tabs[0]['widgets'])
+            : array_filter([
+                'version' => 2,
+                'tab_surface' => $resolvedSurface !== 'frosted' ? $resolvedSurface : null,
+                'tabs' => array_map(
+                    static fn (array $tab): array => array_filter([
+                        'id' => $tab['id'],
+                        'label' => $tab['label'],
+                        'icon' => $tab['icon'],
+                        'description' => $tab['description'],
+                        'show_date_filter' => ($tab['show_date_filter'] ?? false) ? true : null,
+                        'widgets' => array_values($tab['widgets']),
+                    ], static fn (mixed $v): bool => $v !== null),
+                    $tabs,
+                ),
+            ], static fn (mixed $v): bool => $v !== null);
+
         InsightDashboard::query()->updateOrCreate(
             ['key' => static::getDashboardKey()],
-            ['widgets' => array_values($widgets)],
+            ['widgets' => $payload],
         );
 
+        $this->cachedDocument = null;
         $this->cachedWidgets = null;
+        $this->cachedVisibleTabs = [];
 
-        // Sent from the browser, as in reorderWidgets(): an edited widget remounts in this render and would claim it.
-        $this->js('new FilamentNotification().title('.json_encode($toast).').success().send()');
+        if ($toast !== null && $toast !== '') {
+            // Sent from the browser, as in reorderWidgets(): an edited widget remounts in this render and would claim it.
+            $this->js('new FilamentNotification().title('.json_encode($toast).').success().send()');
+        }
+
+        if ($skipRender) {
+            // The browser already shows this order. A morph would re-insert every widget and drop keyboard focus.
+            $this->skipRender();
+        }
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $widgets
+     */
+    protected function persistWidgets(array $widgets, ?string $toast = null, bool $skipRender = false): void
+    {
+        $doc = $this->dashboardDocument();
+        $tabs = $doc['tabs'];
+        $activeId = $this->resolveActiveTabId();
+        $updated = false;
+
+        foreach ($tabs as $index => $tab) {
+            if ($tab['id'] === $activeId) {
+                $tabs[$index]['widgets'] = array_values($widgets);
+                $updated = true;
+                break;
+            }
+        }
+
+        if (! $updated && $tabs !== []) {
+            $tabs[0]['widgets'] = array_values($widgets);
+        }
+
+        $this->persistTabs($tabs, $doc['explicit'], $toast, $skipRender);
     }
 
     /**
@@ -2207,17 +3990,43 @@ trait InteractsWithInsightsDashboard
      */
     protected function normalizeWidget(array $widget): array
     {
-        unset($widget['preset'], $widget['preview'], $widget['section_key'], $widget['placement'], $widget['show_related_fields']);
+        unset($widget['preset'], $widget['preview'], $widget['section_key'], $widget['placement'], $widget['show_related_fields'], $widget['tab_id']);
 
         if (($widget['type'] ?? null) === 'section') {
             $collapsible = (bool) ($widget['collapsible'] ?? false);
+            $icon = is_string($widget['icon'] ?? null) && array_key_exists($widget['icon'], InsightStat::ICONS)
+                ? $widget['icon']
+                : null;
+            $color = is_string($widget['color'] ?? null) && array_key_exists($widget['color'], InsightStat::COLORS)
+                ? $widget['color']
+                : null;
+            $align = is_string($widget['align'] ?? null) && $widget['align'] !== 'left' && array_key_exists($widget['align'], self::ALIGNS)
+                ? $widget['align']
+                : null;
+            $vpadding = is_string($widget['vpadding'] ?? null) && $widget['vpadding'] !== 'default' && array_key_exists($widget['vpadding'], self::VPADDINGS)
+                ? $widget['vpadding']
+                : null;
+            $divider = is_string($widget['divider'] ?? null) && $widget['divider'] !== 'none' && array_key_exists($widget['divider'], self::SECTION_DIVIDERS)
+                ? $widget['divider']
+                : null;
+            $dividerWeight = $divider !== null && is_string($widget['divider_weight'] ?? null) && $widget['divider_weight'] !== 'thin' && array_key_exists($widget['divider_weight'], self::SECTION_DIVIDER_WEIGHTS)
+                ? $widget['divider_weight']
+                : null;
+            $dividerOpacity = $divider !== null && is_string($widget['divider_opacity'] ?? null) && $widget['divider_opacity'] !== 'default' && array_key_exists($widget['divider_opacity'], self::SECTION_DIVIDER_OPACITIES)
+                ? $widget['divider_opacity']
+                : null;
 
             return array_filter([
                 'type' => 'section',
                 'label' => trim((string) ($widget['label'] ?? '')),
                 'description' => filled($widget['description'] ?? null) ? trim((string) $widget['description']) : null,
-                'icon' => filled($widget['icon'] ?? null) ? (string) $widget['icon'] : null,
-                'color' => filled($widget['color'] ?? null) ? (string) $widget['color'] : null,
+                'icon' => $icon,
+                'color' => $color,
+                'align' => $align,
+                'vpadding' => $vpadding,
+                'divider' => $divider,
+                'divider_weight' => $dividerWeight,
+                'divider_opacity' => $dividerOpacity,
                 'collapsible' => $collapsible ?: null,
                 'collapsed' => ($collapsible && (bool) ($widget['collapsed'] ?? false)) ? true : null,
             ], fn (mixed $value): bool => $value !== null);
@@ -2269,7 +4078,7 @@ trait InteractsWithInsightsDashboard
                     }
 
                     $cards[] = array_filter([
-                        'icon' => filled($card['icon'] ?? null) ? (string) $card['icon'] : null,
+                        'icon' => is_string($card['icon'] ?? null) && array_key_exists($card['icon'], InsightStat::ICONS) ? $card['icon'] : null,
                         'title' => trim((string) $card['title']),
                         'subtitle' => filled($card['subtitle'] ?? null) ? trim((string) $card['subtitle']) : null,
                         'url' => InsightHero::sanitizeUrl(is_string($card['url'] ?? null) ? $card['url'] : null),
@@ -2280,18 +4089,46 @@ trait InteractsWithInsightsDashboard
             $surface = is_string($widget['surface'] ?? null) && $widget['surface'] !== 'solid' && array_key_exists($widget['surface'], self::SURFACES)
                 ? $widget['surface']
                 : null;
+            $padding = is_string($widget['padding'] ?? null) && $widget['padding'] !== 'none' && array_key_exists($widget['padding'], self::PADDINGS)
+                ? $widget['padding']
+                : null;
+            $vpadding = is_string($widget['vpadding'] ?? null) && $widget['vpadding'] !== 'default' && array_key_exists($widget['vpadding'], self::VPADDINGS)
+                ? $widget['vpadding']
+                : null;
+            $border = is_string($widget['border'] ?? null) && $widget['border'] !== 'default' && array_key_exists($widget['border'], self::BORDERS)
+                ? $widget['border']
+                : null;
+            $radius = is_string($widget['radius'] ?? null) && $widget['radius'] !== 'default' && array_key_exists($widget['radius'], self::RADII)
+                ? $widget['radius']
+                : null;
+            $align = is_string($widget['align'] ?? null) && $widget['align'] !== 'left' && array_key_exists($widget['align'], self::ALIGNS)
+                ? $widget['align']
+                : null;
+            $valign = is_string($widget['valign'] ?? null) && $widget['valign'] !== 'top' && array_key_exists($widget['valign'], self::VALIGNS)
+                ? $widget['valign']
+                : null;
+            $size = is_string($widget['size'] ?? null) && $widget['size'] !== 'md' && array_key_exists($widget['size'], InsightHero::SIZES)
+                ? $widget['size']
+                : null;
 
             return array_filter([
                 'type' => 'hero',
                 'variant' => $variant,
+                'size' => $size,
                 'eyebrow' => filled($widget['eyebrow'] ?? null) ? trim((string) $widget['eyebrow']) : null,
                 'label' => trim((string) ($widget['label'] ?? '')),
                 'highlight' => ($variant !== 'header' && filled($widget['highlight'] ?? null)) ? trim((string) $widget['highlight']) : null,
                 'description' => filled($widget['description'] ?? null) ? trim((string) $widget['description']) : null,
                 'metrics' => $metrics !== [] ? $metrics : null,
                 'cards' => $cards !== [] ? $cards : null,
-                'color' => filled($widget['color'] ?? null) ? (string) $widget['color'] : null,
+                'color' => is_string($widget['color'] ?? null) && array_key_exists($widget['color'], InsightStat::COLORS) ? $widget['color'] : null,
                 'surface' => $surface,
+                'padding' => $padding,
+                'vpadding' => $vpadding,
+                'border' => $border,
+                'radius' => $radius,
+                'align' => $align,
+                'valign' => $valign,
                 'span' => array_key_exists((int) ($widget['span'] ?? 12), self::SPANS) ? (int) ($widget['span'] ?? 12) : 12,
             ], fn (mixed $value): bool => $value !== null);
         }
@@ -2300,8 +4137,27 @@ trait InteractsWithInsightsDashboard
             $noteStyle = is_string($widget['note_style'] ?? null) && array_key_exists($widget['note_style'], InsightNote::STYLES)
                 ? $widget['note_style']
                 : 'callout';
-            $surface = is_string($widget['surface'] ?? null) && $widget['surface'] !== 'solid' && array_key_exists($widget['surface'], self::SURFACES)
+            $defaultSurface = $noteStyle === 'footer' ? 'transparent' : 'solid';
+            $surface = is_string($widget['surface'] ?? null) && $widget['surface'] !== $defaultSurface && array_key_exists($widget['surface'], self::SURFACES)
                 ? $widget['surface']
+                : null;
+            $padding = is_string($widget['padding'] ?? null) && $widget['padding'] !== 'none' && array_key_exists($widget['padding'], self::PADDINGS)
+                ? $widget['padding']
+                : null;
+            $vpadding = is_string($widget['vpadding'] ?? null) && $widget['vpadding'] !== 'default' && array_key_exists($widget['vpadding'], self::VPADDINGS)
+                ? $widget['vpadding']
+                : null;
+            $border = is_string($widget['border'] ?? null) && $widget['border'] !== 'default' && array_key_exists($widget['border'], self::BORDERS)
+                ? $widget['border']
+                : null;
+            $radius = is_string($widget['radius'] ?? null) && $widget['radius'] !== 'default' && array_key_exists($widget['radius'], self::RADII)
+                ? $widget['radius']
+                : null;
+            $align = is_string($widget['align'] ?? null) && $widget['align'] !== 'left' && array_key_exists($widget['align'], self::ALIGNS)
+                ? $widget['align']
+                : null;
+            $valign = is_string($widget['valign'] ?? null) && $widget['valign'] !== 'top' && array_key_exists($widget['valign'], self::VALIGNS)
+                ? $widget['valign']
                 : null;
 
             return array_filter([
@@ -2310,14 +4166,20 @@ trait InteractsWithInsightsDashboard
                 'eyebrow' => ($noteStyle !== 'footer' && filled($widget['eyebrow'] ?? null)) ? trim((string) $widget['eyebrow']) : null,
                 'label' => filled($widget['label'] ?? null) ? trim((string) $widget['label']) : null,
                 'body' => filled($widget['body'] ?? null) ? trim((string) $widget['body']) : null,
-                'icon' => filled($widget['icon'] ?? null) ? (string) $widget['icon'] : null,
-                'color' => filled($widget['color'] ?? null) ? (string) $widget['color'] : null,
+                'icon' => is_string($widget['icon'] ?? null) && array_key_exists($widget['icon'], InsightStat::ICONS) ? $widget['icon'] : null,
+                'color' => is_string($widget['color'] ?? null) && array_key_exists($widget['color'], InsightStat::COLORS) ? $widget['color'] : null,
                 'surface' => $surface,
+                'padding' => $padding,
+                'vpadding' => $vpadding,
+                'border' => $border,
+                'radius' => $radius,
+                'align' => $align,
+                'valign' => $valign,
                 'span' => array_key_exists((int) ($widget['span'] ?? 12), self::SPANS) ? (int) ($widget['span'] ?? 12) : 12,
             ], fn (mixed $value): bool => $value !== null);
         }
 
-        unset($widget['collapsible'], $widget['collapsed'], $widget['variant'], $widget['note_style'], $widget['eyebrow'], $widget['highlight'], $widget['body'], $widget['metrics'], $widget['cards']);
+        unset($widget['collapsible'], $widget['collapsed'], $widget['divider'], $widget['divider_weight'], $widget['divider_opacity'], $widget['variant'], $widget['size'], $widget['note_style'], $widget['eyebrow'], $widget['highlight'], $widget['body'], $widget['metrics'], $widget['cards']);
 
         if (($widget['type'] ?? null) === 'widget') {
             unset($widget['resource']);
@@ -2424,10 +4286,69 @@ trait InteractsWithInsightsDashboard
             unset($widget['surface']);
         }
 
-        foreach (['description', 'color', 'icon'] as $optional) {
-            if (blank($widget[$optional] ?? null)) {
-                unset($widget[$optional]);
-            }
+        $defaultPadding = static::defaultWidgetPadding($widget);
+        if (is_string($widget['padding'] ?? null) && $widget['padding'] !== $defaultPadding && array_key_exists($widget['padding'], self::PADDINGS)) {
+            $widget['padding'] = (string) $widget['padding'];
+        } else {
+            unset($widget['padding']);
+        }
+
+        if (($widget['type'] ?? 'stat') !== 'stat' && is_string($widget['vpadding'] ?? null) && $widget['vpadding'] !== 'default' && array_key_exists($widget['vpadding'], self::VPADDINGS)) {
+            $widget['vpadding'] = (string) $widget['vpadding'];
+        } else {
+            unset($widget['vpadding']);
+        }
+
+        if (in_array($widget['type'] ?? null, ['chart', 'table'], true) && is_string($widget['height'] ?? null) && $widget['height'] !== 'default' && array_key_exists($widget['height'], self::HEIGHTS)) {
+            $widget['height'] = (string) $widget['height'];
+        } else {
+            unset($widget['height']);
+        }
+
+        if (is_string($widget['border'] ?? null) && $widget['border'] !== 'default' && array_key_exists($widget['border'], self::BORDERS)) {
+            $widget['border'] = (string) $widget['border'];
+        } else {
+            unset($widget['border']);
+        }
+
+        if (is_string($widget['radius'] ?? null) && $widget['radius'] !== 'default' && array_key_exists($widget['radius'], self::RADII)) {
+            $widget['radius'] = (string) $widget['radius'];
+        } else {
+            unset($widget['radius']);
+        }
+
+        if (is_string($widget['align'] ?? null) && $widget['align'] !== 'left' && array_key_exists($widget['align'], self::ALIGNS)) {
+            $widget['align'] = (string) $widget['align'];
+        } else {
+            unset($widget['align']);
+        }
+
+        if (is_string($widget['valign'] ?? null) && $widget['valign'] !== 'top' && array_key_exists($widget['valign'], self::VALIGNS)) {
+            $widget['valign'] = (string) $widget['valign'];
+        } else {
+            unset($widget['valign']);
+        }
+
+        if (($widget['type'] ?? null) === 'chart' && is_string($widget['palette'] ?? null) && $widget['palette'] !== 'default' && array_key_exists($widget['palette'], InsightChart::PALETTES)) {
+            $widget['palette'] = (string) $widget['palette'];
+        } else {
+            unset($widget['palette']);
+        }
+
+        if (blank($widget['description'] ?? null)) {
+            unset($widget['description']);
+        }
+
+        if (is_string($widget['color'] ?? null) && array_key_exists($widget['color'], InsightStat::COLORS)) {
+            $widget['color'] = (string) $widget['color'];
+        } else {
+            unset($widget['color']);
+        }
+
+        if (is_string($widget['icon'] ?? null) && array_key_exists($widget['icon'], InsightStat::ICONS)) {
+            $widget['icon'] = (string) $widget['icon'];
+        } else {
+            unset($widget['icon']);
         }
 
         return $widget;
@@ -2493,13 +4414,66 @@ trait InteractsWithInsightsDashboard
         if ($type !== 'section') {
             $widget['surface'] = is_string($widget['surface'] ?? null) && array_key_exists($widget['surface'], self::SURFACES)
                 ? $widget['surface']
-                : 'solid';
+                : static::defaultWidgetSurface($widget);
+            $widget['padding'] = is_string($widget['padding'] ?? null) && array_key_exists($widget['padding'], self::PADDINGS)
+                ? $widget['padding']
+                : static::defaultWidgetPadding($widget);
+            $widget['border'] = is_string($widget['border'] ?? null) && array_key_exists($widget['border'], self::BORDERS)
+                ? $widget['border']
+                : 'default';
+            $widget['radius'] = is_string($widget['radius'] ?? null) && array_key_exists($widget['radius'], self::RADII)
+                ? $widget['radius']
+                : 'default';
+        }
+
+        if (in_array($type, ['chart', 'table'], true)) {
+            $widget['height'] = is_string($widget['height'] ?? null) && array_key_exists($widget['height'], self::HEIGHTS)
+                ? $widget['height']
+                : 'default';
+        }
+
+        if ($type === 'chart') {
+            $widget['palette'] = is_string($widget['palette'] ?? null) && array_key_exists($widget['palette'], InsightChart::PALETTES)
+                ? $widget['palette']
+                : 'default';
+        }
+
+        $widget['align'] = is_string($widget['align'] ?? null) && array_key_exists($widget['align'], self::ALIGNS)
+            ? $widget['align']
+            : 'left';
+        if ($type !== 'stat') {
+            $widget['vpadding'] = is_string($widget['vpadding'] ?? null) && array_key_exists($widget['vpadding'], self::VPADDINGS)
+                ? $widget['vpadding']
+                : 'default';
+        } else {
+            unset($widget['vpadding']);
+        }
+
+        if ($type === 'section') {
+            $widget['divider'] = is_string($widget['divider'] ?? null) && array_key_exists($widget['divider'], self::SECTION_DIVIDERS)
+                ? $widget['divider']
+                : 'none';
+            $widget['divider_weight'] = is_string($widget['divider_weight'] ?? null) && array_key_exists($widget['divider_weight'], self::SECTION_DIVIDER_WEIGHTS)
+                ? $widget['divider_weight']
+                : 'thin';
+            $widget['divider_opacity'] = is_string($widget['divider_opacity'] ?? null) && array_key_exists($widget['divider_opacity'], self::SECTION_DIVIDER_OPACITIES)
+                ? $widget['divider_opacity']
+                : 'default';
+        }
+
+        if ($type !== 'section') {
+            $widget['valign'] = is_string($widget['valign'] ?? null) && array_key_exists($widget['valign'], self::VALIGNS)
+                ? $widget['valign']
+                : 'top';
         }
 
         if ($type === 'hero') {
             $widget['variant'] = is_string($widget['variant'] ?? null) && array_key_exists($widget['variant'], InsightHero::VARIANTS)
                 ? $widget['variant']
                 : 'banner';
+            $widget['size'] = is_string($widget['size'] ?? null) && array_key_exists($widget['size'], InsightHero::SIZES)
+                ? $widget['size']
+                : 'md';
             $widget['metrics'] = is_array($widget['metrics'] ?? null) ? $widget['metrics'] : [];
             $widget['cards'] = is_array($widget['cards'] ?? null) ? $widget['cards'] : [];
         }
@@ -2576,5 +4550,45 @@ trait InteractsWithInsightsDashboard
         }, $widget['filters']);
 
         return $widget;
+    }
+
+    /**
+     * Default outer padding per widget type / chart style:
+     * Tables and canvas charts (bar, horizontal, stacked, line, area, donut, pie) default to standard padding,
+     * while KPI stats, breakdown charts (distribution / metric cards), hero banners, notes, and custom widgets default to flush (`none`).
+     *
+     * @param  array<string, mixed>  $widget
+     */
+    protected static function defaultWidgetPadding(array $widget): string
+    {
+        $type = (string) ($widget['type'] ?? 'stat');
+
+        if ($type === 'table') {
+            return 'default';
+        }
+
+        if ($type === 'chart') {
+            $chart = (string) ($widget['chart'] ?? 'bar');
+
+            if (in_array($chart, ['bar', 'horizontal_bar', 'stacked_bar', 'line', 'area', 'doughnut', 'pie'], true)) {
+                return 'default';
+            }
+        }
+
+        return 'none';
+    }
+
+    /**
+     * Default card surface per widget type / style (footer notes default to transparent).
+     *
+     * @param  array<string, mixed>  $widget
+     */
+    protected static function defaultWidgetSurface(array $widget): string
+    {
+        if (($widget['type'] ?? null) === 'note' && ($widget['note_style'] ?? 'callout') === 'footer') {
+            return 'transparent';
+        }
+
+        return 'solid';
     }
 }

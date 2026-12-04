@@ -5,6 +5,7 @@ namespace CarlJanzell\FilamentInsights\Widgets;
 use CarlJanzell\FilamentInsights\Support\InsightQuery;
 use Filament\Widgets\StatsOverviewWidget;
 use Filament\Widgets\StatsOverviewWidget\Stat;
+use Illuminate\Contracts\View\View;
 use Illuminate\Support\Number;
 use Livewire\Attributes\Locked;
 
@@ -52,6 +53,16 @@ class InsightStat extends StatsOverviewWidget
         return 1;
     }
 
+    /**
+     * @param  array<string, mixed>  $params
+     */
+    public function placeholder(array $params = []): View
+    {
+        return view('filament-insights::components.skeleton', [
+            'variant' => 'stat',
+        ]);
+    }
+
     protected function getStats(): array
     {
         $insights = new InsightQuery($this->resource);
@@ -88,7 +99,6 @@ class InsightStat extends StatsOverviewWidget
 
         $previous = $insights->value($this->config, period: 1);
         $change = $previous == 0 ? null : ($value - $previous) / abs($previous) * 100;
-        [, $trend] = $insights->series([...$this->config, 'group_by' => InsightQuery::sparklineBucket($this->config)]);
 
         $periodText = $showPeriod
             ? InsightQuery::describe($this->config).($change === null ? '' : sprintf(' · %+.0f%% vs previous', $change))
@@ -99,19 +109,18 @@ class InsightStat extends StatsOverviewWidget
             $stat->description($description);
         }
 
-        return [
-            $stat
-                ->descriptionIcon(match (true) {
-                    $change > 0 => 'heroicon-m-arrow-trending-up',
-                    $change < 0 => 'heroicon-m-arrow-trending-down',
-                    default => null,
-                })
-                ->color($color ?? match (true) {
-                    $change > 0 => 'success',
-                    $change < 0 => 'danger',
-                    default => 'gray',
-                })
-                ->chart($trend),
-        ];
+        $stat
+            ->descriptionIcon(match (true) {
+                $change > 0 => 'heroicon-m-arrow-trending-up',
+                $change < 0 => 'heroicon-m-arrow-trending-down',
+                default => null,
+            })
+            ->color($color ?? match (true) {
+                $change > 0 => 'success',
+                $change < 0 => 'danger',
+                default => 'gray',
+            });
+
+        return [$stat];
     }
 }

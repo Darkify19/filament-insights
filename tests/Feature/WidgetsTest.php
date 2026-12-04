@@ -42,7 +42,8 @@ it('shows a stat with its change against the previous period', function () {
         'resource' => OrderResource::class,
     ])
         ->assertSee('Orders')
-        ->assertSee('Last 30 days · +100% vs previous');
+        ->assertSee('Last 30 days · +100% vs previous')
+        ->assertDontSeeHtml('fi-wi-stats-overview-stat-chart');
 });
 
 it('shows an amount as money in the plugin currency', function () {
@@ -311,4 +312,13 @@ it('renders editorial hero banners and note blocks with safe URL sanitization', 
     ])
         ->assertSee('Source')
         ->assertSee('Calculated live from order records.');
+});
+
+it('blocks protocol-relative URLs in InsightHero::sanitizeUrl while allowing safe links', function () {
+    expect(InsightHero::sanitizeUrl('#section-overview'))->toBe('#section-overview')
+        ->and(InsightHero::sanitizeUrl('/admin/orders'))->toBe('/admin/orders')
+        ->and(InsightHero::sanitizeUrl('https://example.com/reports'))->toBe('https://example.com/reports')
+        ->and(InsightHero::sanitizeUrl('//evil.com/phish'))->toBeNull()
+        ->and(InsightHero::sanitizeUrl('/\\evil.com/phish'))->toBeNull()
+        ->and(InsightHero::sanitizeUrl('javascript:alert(1)'))->toBeNull();
 });

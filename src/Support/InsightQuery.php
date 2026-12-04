@@ -145,6 +145,22 @@ class InsightQuery
     /** @var array<string, array<string, string>> */
     protected static array $tableLabels = [];
 
+    /** @var array<string, Builder> */
+    protected static array $baseQueries = [];
+
+    protected static ?int $baseQueriesRequestId = null;
+
+    /**
+     * Clears in-memory schema, label, and base-query caches (useful between isolated test scenarios).
+     */
+    public static function flushCache(): void
+    {
+        static::$schemas = [];
+        static::$tableLabels = [];
+        static::$baseQueries = [];
+        static::$baseQueriesRequestId = null;
+    }
+
     /** @var class-string<resource>|null */
     protected ?string $resourceClass = null;
 
@@ -1064,6 +1080,7 @@ class InsightQuery
 
         if (str_starts_with($group, '@') && isset(self::BUCKETS[$unit = substr($group, 1)])) {
             $dateCol = $this->resolveColumn($query, $config['date_column'] ?? null, 'date');
+            $query->whereNotNull($dateCol);
             $base = $query->toBase()->select([]);
             $bucket = $this->bucket($dateCol, $unit, $base);
 
@@ -1129,6 +1146,7 @@ class InsightQuery
         if ($isTimeline) {
             $unit = substr($group, 1);
             $dateCol = $this->resolveColumn($query, $config['date_column'] ?? null, 'date');
+            $query->whereNotNull($dateCol);
             $base = $query->toBase()->select([]);
             $bucketExpr = $this->bucket($dateCol, $unit, $base);
             $wrappedStack = $base->getGrammar()->wrap($stackCol);
@@ -1427,8 +1445,6 @@ class InsightQuery
             });
         }
 
-        $totalCount = (int) (clone $query)->count();
-
         $configuredSort = is_string($config['sort_by'] ?? null) && $this->is('display', $config['sort_by'])
             ? $config['sort_by']
             : null;
@@ -1449,11 +1465,16 @@ class InsightQuery
         $selectCols = array_values(array_unique([$this->model->getKeyName(), ...$columns]));
         $qualifiedSelect = array_map(fn (string $c): string => $this->model->qualifyColumn($c), $selectCols);
 
-        $records = $query
+        $records = (clone $query)
             ->select($qualifiedSelect)
             ->orderBy($this->model->qualifyColumn($orderCol), $activeDirection)
             ->limit($limit)
             ->get();
+
+        // Only run an extra COUNT(*) query when the result hit the cap; otherwise we already have every matching row.
+        $totalCount = $records->count() < $limit
+            ? $records->count()
+            : (int) (clone $query)->count();
 
         // Batch-resolve BelongsTo titles once per displayed foreign key column (zero N+1).
         $resolvedTitles = [];
@@ -1525,9 +1546,30 @@ class InsightQuery
             return $this->model->newQuery()->reorder()->setEagerLoads([]);
         }
 
-        $table = $this->listTable($this->resourceClass);
+        $requestId = app()->bound('request') ? spl_object_id(app('request')) : null;
+        if (static::$baseQueriesRequestId !== $requestId) {
+            static::$baseQueries = [];
+            static::$baseQueriesRequestId = $requestId;
+        }
 
-        return ($table?->getQuery() ?? $this->resourceClass::getEloquentQuery())->reorder()->setEagerLoads([]);
+        $panelId = rescue(fn (): ?string => Filament::getCurrentPanel()?->getId(), null, report: false);
+        $authId = rescue(fn (): mixed => Filament::auth()->id(), null, report: false);
+        $tenantKey = rescue(fn (): mixed => Filament::getTenant()?->getKey(), null, report: false);
+        $cacheKey = implode('|', [
+            $this->resourceClass,
+            (string) ($panelId ?? ''),
+            (string) ($authId ?? ''),
+            (string) ($tenantKey ?? ''),
+        ]);
+
+        if (! isset(static::$baseQueries[$cacheKey])) {
+            $table = $this->listTable($this->resourceClass);
+            static::$baseQueries[$cacheKey] = ($table?->getQuery() ?? $this->resourceClass::getEloquentQuery())
+                ->reorder()
+                ->setEagerLoads([]);
+        }
+
+        return clone static::$baseQueries[$cacheKey];
     }
 
     /**
@@ -1726,11 +1768,18 @@ class InsightQuery
             'gte' => $query->where($qualifiedColumn, '>=', $value),
             'lt' => $query->where($qualifiedColumn, '<', $value),
             'lte' => $query->where($qualifiedColumn, '<=', $value),
-            'contains' => $query->where(
-                $qualifiedColumn,
-                $query->getConnection()->getDriverName() === 'pgsql' ? 'ilike' : 'like',
-                '%'.addcslashes((string) $value, '\\%_').'%',
-            ),
+            'contains' => (function () use ($query, $qualifiedColumn, $rawColumn, $targetModel, $value): void {
+                $driver = $query->getConnection()->getDriverName();
+                $escaped = '%'.addcslashes((string) $value, '\\%_').'%';
+                $colType = $this->schemaFor($targetModel)['columns'][$rawColumn]['type'] ?? '';
+
+                if ($driver === 'pgsql' && in_array($colType, self::NUMERIC, true)) {
+                    $wrapped = $query->getQuery()->getGrammar()->wrap($qualifiedColumn);
+                    $query->whereRaw("CAST({$wrapped} AS TEXT) ILIKE ?", [$escaped]);
+                } else {
+                    $query->where($qualifiedColumn, $driver === 'pgsql' ? 'ilike' : 'like', $escaped);
+                }
+            })(),
             'in' => $query->whereIn($qualifiedColumn, $this->parseFilterList($targetModel, $rawColumn, $value)),
             'not_in' => $query->whereNotIn($qualifiedColumn, $this->parseFilterList($targetModel, $rawColumn, $value)),
             default => throw new InvalidArgumentException("[{$operator}] is not a usable filter operator."),
@@ -2064,8 +2113,9 @@ class InsightQuery
         $type = $schema['columns'][$column]['type'] ?? null;
 
         return $type !== null && match ($kind) {
-            // Summing ids is never what anyone meant.
+            // Summing ids or booleans is never what anyone meant.
             'numeric' => in_array($type, self::NUMERIC, true)
+                && ! ($schema['columns'][$column]['boolean'] ?? false)
                 && $column !== $model->getKeyName()
                 && ! isset($schema['relations'][$column])
                 && ! str_ends_with($column, '_id'),

@@ -26,6 +26,40 @@ class InsightChart extends ChartWidget
         '#0F766E', // Deep Teal
     ];
 
+    /** Named chart color palette labels offered in the widget builder. */
+    public const PALETTE_LABELS = [
+        'default' => 'Editorial',
+        'emerald' => 'Emerald',
+        'ocean' => 'Ocean',
+        'sunset' => 'Sunset',
+        'monochrome' => 'Monochrome',
+        'okabe_ito' => 'Colorblind-Safe',
+    ];
+
+    /** Curated multi-series hex palettes (light & dark mode friendly). */
+    public const PALETTES = [
+        'default' => self::PALETTE,
+        'emerald' => ['#065F46', '#059669', '#10B981', '#0D9488', '#14B8A6', '#34D399', '#047857', '#2DD4BF'],
+        'ocean' => ['#1E3A8A', '#2563EB', '#0284C7', '#0891B2', '#38BDF8', '#4F46E5', '#6366F1', '#0F766E'],
+        'sunset' => ['#9F1239', '#E11D48', '#EA580C', '#D97706', '#F59E0B', '#BE185D', '#7C3AED', '#FB7185'],
+        'monochrome' => ['#0F172A', '#334155', '#475569', '#64748B', '#94A3B8', '#1E293B', '#CBD5E1', '#52525B'],
+        'okabe_ito' => ['#0072B2', '#E69F00', '#009E73', '#D55E00', '#CC79A7', '#56B4E9', '#F0E442', '#334155'],
+    ];
+
+    /**
+     * Resolve the ordered hex palette for a widget config.
+     *
+     * @return list<string>
+     */
+    public static function paletteColors(?string $palette): array
+    {
+        if (is_string($palette) && isset(self::PALETTES[$palette])) {
+            return self::PALETTES[$palette];
+        }
+
+        return self::PALETTE;
+    }
+
     /** Semantic accent => [stroke/border, bar fill, area fill]. */
     protected const ACCENTS = [
         'primary' => ['#229A6D', 'rgba(34, 154, 109, 0.88)', 'rgba(34, 154, 109, 0.18)'],
@@ -46,6 +80,13 @@ class InsightChart extends ChartWidget
     /** @var array<string, mixed>|null */
     protected ?array $resolvedSeriesCache = null;
 
+    protected ?InsightQuery $queryCache = null;
+
+    protected function insightQuery(): InsightQuery
+    {
+        return $this->queryCache ??= new InsightQuery($this->resource);
+    }
+
     public function getHeading(): string
     {
         return (string) ($this->config['label'] ?? '');
@@ -56,7 +97,7 @@ class InsightChart extends ChartWidget
         $note = trim((string) ($this->config['description'] ?? ''));
         $period = (bool) ($this->config['show_period'] ?? true) ? InsightQuery::describe($this->config) : null;
         $filters = (bool) ($this->config['show_filters'] ?? false) && $this->resource !== ''
-            ? (new InsightQuery($this->resource))->filterSummary($this->config)
+            ? $this->insightQuery()->filterSummary($this->config)
             : null;
 
         return implode(' · ', array_filter([$note !== '' ? $note : null, $period, $filters]));
@@ -71,18 +112,31 @@ class InsightChart extends ChartWidget
     protected function getMaxHeight(): ?string
     {
         $style = $this->chartStyle();
+        $height = (string) ($this->config['height'] ?? 'default');
 
         if ($style === 'horizontal_bar') {
             $count = count($this->resolvedSeries()['labels']);
 
-            return max(240, min(520, ($count * 34) + 56)).'px';
+            return match ($height) {
+                'compact' => max(180, min(360, ($count * 28) + 44)).'px',
+                'tall' => max(320, min(640, ($count * 40) + 64)).'px',
+                default => max(240, min(520, ($count * 34) + 56)).'px',
+            };
         }
 
         if ($this->isRound()) {
-            return '250px';
+            return match ($height) {
+                'compact' => '195px',
+                'tall' => '320px',
+                default => '250px',
+            };
         }
 
-        return '300px';
+        return match ($height) {
+            'compact' => '215px',
+            'tall' => '400px',
+            default => '300px',
+        };
     }
 
     public function chartStyle(): string
@@ -112,7 +166,7 @@ class InsightChart extends ChartWidget
             return $this->resolvedSeriesCache;
         }
 
-        $insights = new InsightQuery($this->resource);
+        $insights = $this->insightQuery();
 
         if ($this->chartStyle() === 'stacked_bar') {
             $stacked = $insights->stackedSeries($this->config);
@@ -138,13 +192,15 @@ class InsightChart extends ChartWidget
         $resolved = $this->resolvedSeries();
         $labels = $resolved['labels'];
 
+        $palette = self::paletteColors(is_string($this->config['palette'] ?? null) ? $this->config['palette'] : null);
+
         if ($style === 'stacked_bar') {
             $datasets = [];
             $seriesList = $resolved['stacked'] ?? [];
             $lastIdx = count($seriesList) - 1;
 
             foreach ($seriesList as $i => $item) {
-                $hex = self::PALETTE[$i % count(self::PALETTE)];
+                $hex = $palette[$i % count($palette)];
                 $datasets[] = [
                     'label' => $item['label'],
                     'data' => $item['data'],
@@ -170,16 +226,23 @@ class InsightChart extends ChartWidget
 
         if ($this->isRound()) {
             $dataset['backgroundColor'] = array_map(
-                fn (int $i): string => self::PALETTE[$i % count(self::PALETTE)],
+                fn (int $i): string => $palette[$i % count($palette)],
                 array_keys($values),
             );
             $dataset['borderWidth'] = 2;
             $dataset['hoverOffset'] = 6;
         } else {
-            $colorKey = is_string($this->config['color'] ?? null) && isset(self::ACCENTS[$this->config['color']])
-                ? $this->config['color']
-                : 'primary';
-            [$border, $barFill, $areaFill] = self::ACCENTS[$colorKey];
+            $hasCustomColor = is_string($this->config['color'] ?? null) && isset(self::ACCENTS[$this->config['color']]);
+            $hasCustomPalette = is_string($this->config['palette'] ?? null) && $this->config['palette'] !== 'default' && isset(self::PALETTES[$this->config['palette']]);
+
+            if (! $hasCustomColor && $hasCustomPalette) {
+                $border = $palette[0];
+                $barFill = $palette[0];
+                $areaFill = $palette[0].'2E';
+            } else {
+                $colorKey = $hasCustomColor ? $this->config['color'] : 'primary';
+                [$border, $barFill, $areaFill] = self::ACCENTS[$colorKey];
+            }
 
             $dataset['borderColor'] = $border;
 
@@ -402,13 +465,14 @@ class InsightChart extends ChartWidget
             ? Number::currency($v, $currency)
             : Number::format($v, maxPrecision: 2);
 
+        $palette = self::paletteColors(is_string($this->config['palette'] ?? null) ? $this->config['palette'] : null);
         $legendItems = [];
         if ($this->isRound() && $labels !== []) {
             foreach ($labels as $i => $label) {
                 $val = (float) ($values[$i] ?? 0.0);
                 $legendItems[] = [
                     'label' => $label,
-                    'color' => self::PALETTE[$i % count(self::PALETTE)],
+                    'color' => $palette[$i % count($palette)],
                     'formatted' => $format($val),
                     'share' => ($isAdditive && $sum > 0) ? round(($val / $sum) * 100, 1) : null,
                 ];
@@ -421,7 +485,7 @@ class InsightChart extends ChartWidget
 
         $centerSubtitle = match ($aggregate) {
             'sum' => filled($this->config['column'] ?? null)
-                ? 'Total '.Str::lower((new InsightQuery($this->resource))->labelFor((string) $this->config['column']))
+                ? 'Total '.Str::lower($this->insightQuery()->labelFor((string) $this->config['column']))
                 : 'Total',
             'related_count' => 'Total related',
             default => 'Total records',
@@ -445,6 +509,20 @@ class InsightChart extends ChartWidget
             'centerSubtitle' => $centerSubtitle,
             'legendItems' => $legendItems,
             'insightCaption' => $insightCaption,
+        ]);
+    }
+
+    /**
+     * @param  array<string, mixed>  $params
+     */
+    public function placeholder(array $params = []): View
+    {
+        $cfg = is_array($params['config'] ?? null) ? $params['config'] : $this->config;
+
+        return view('filament-insights::components.skeleton', [
+            'variant' => 'chart',
+            'chart' => is_string($cfg['chart'] ?? null) ? $cfg['chart'] : 'bar',
+            'height' => is_string($cfg['height'] ?? null) ? $cfg['height'] : null,
         ]);
     }
 

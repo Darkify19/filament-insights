@@ -1,6 +1,6 @@
 <x-filament-widgets::widget class="fi-wi-insights-hero">
     <div
-        class="fi-section fi-insights-hero-shell fi-insights-hero--{{ $variant }}"
+        class="fi-section fi-insights-hero-shell fi-insights-hero--{{ $variant }} fi-insights-hero--size-{{ $size }}"
         style="--fi-hero-accent: {{ $accentLight }}; --fi-hero-accent-dark: {{ $accentDark }};"
     >
         <div class="fi-insights-hero-grid {{ $variant === 'split' && $cards !== [] ? 'has-cards' : '' }}">
@@ -135,6 +135,61 @@
         .fi-insights-hero--header .fi-insights-hero-title {
             font-size: clamp(1.5rem, 2.4cqi, 2.05rem);
             color: var(--fi-hero-tone);
+        }
+
+        /* Responsive horizontal-scaling text size presets (Compact / Default / Large / Display). */
+        .fi-insights-hero--size-sm .fi-insights-hero-title {
+            font-size: clamp(1.25rem, 2.2cqi, 1.75rem);
+        }
+        .fi-insights-hero--size-sm.fi-insights-hero--header .fi-insights-hero-title {
+            font-size: clamp(1.15rem, 1.9cqi, 1.55rem);
+        }
+        .fi-insights-hero--size-sm .fi-insights-hero-desc {
+            font-size: 0.85rem;
+        }
+        .fi-insights-hero--size-sm .fi-insights-hero-metric-val {
+            font-size: 1.15rem;
+        }
+
+        .fi-insights-hero--size-lg .fi-insights-hero-title {
+            font-size: clamp(2.1rem, 4.4cqi, 3.35rem);
+            line-height: 1.08;
+        }
+        .fi-insights-hero--size-lg.fi-insights-hero--header .fi-insights-hero-title {
+            font-size: clamp(1.85rem, 3.5cqi, 2.75rem);
+        }
+        .fi-insights-hero--size-lg .fi-insights-hero-desc {
+            font-size: 1.06rem;
+        }
+        .fi-insights-hero--size-lg .fi-insights-hero-eyebrow {
+            font-size: 0.76rem;
+        }
+        .fi-insights-hero--size-lg .fi-insights-hero-metric-val {
+            font-size: 1.75rem;
+        }
+        .fi-insights-hero--size-lg .fi-insights-hero-metric-lbl {
+            font-size: 0.82rem;
+        }
+
+        .fi-insights-hero--size-xl .fi-insights-hero-title {
+            font-size: clamp(2.55rem, 5.8cqi, 4.35rem);
+            line-height: 1.05;
+            letter-spacing: -0.035em;
+        }
+        .fi-insights-hero--size-xl.fi-insights-hero--header .fi-insights-hero-title {
+            font-size: clamp(2.2rem, 4.6cqi, 3.45rem);
+        }
+        .fi-insights-hero--size-xl .fi-insights-hero-desc {
+            font-size: 1.16rem;
+        }
+        .fi-insights-hero--size-xl .fi-insights-hero-eyebrow {
+            font-size: 0.82rem;
+        }
+        .fi-insights-hero--size-xl .fi-insights-hero-metric-val {
+            font-size: 2.1rem;
+        }
+        .fi-insights-hero--size-xl .fi-insights-hero-metric-lbl {
+            font-size: 0.86rem;
         }
         .fi-insights-hero-accent {
             color: var(--fi-hero-tone);

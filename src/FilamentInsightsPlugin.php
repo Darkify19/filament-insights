@@ -30,6 +30,8 @@ class FilamentInsightsPlugin implements Plugin
 
     protected ?string $currency = null;
 
+    protected ?bool $lazyWidgets = null;
+
     public static function make(): static
     {
         return app(static::class);
@@ -113,6 +115,22 @@ class FilamentInsightsPlugin implements Plugin
     public function getCurrency(): ?string
     {
         return $this->currency;
+    }
+
+    /**
+     * Whether dashboard data widgets lazy-load with skeletal placeholders on initial render.
+     * Defaults to enabled in browser requests and synchronous during unit tests.
+     */
+    public function lazyWidgets(bool $lazy = true): static
+    {
+        $this->lazyWidgets = $lazy;
+
+        return $this;
+    }
+
+    public function isLazyWidgets(): bool
+    {
+        return $this->lazyWidgets ?? ! app()->runningUnitTests();
     }
 
     public function isManageable(): bool
