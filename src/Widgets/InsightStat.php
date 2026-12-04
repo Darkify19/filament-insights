@@ -5,6 +5,7 @@ namespace CarlJanzell\FilamentInsights\Widgets;
 use CarlJanzell\FilamentInsights\Support\InsightQuery;
 use Filament\Widgets\StatsOverviewWidget;
 use Filament\Widgets\StatsOverviewWidget\Stat;
+use Illuminate\Contracts\View\View;
 use Illuminate\Support\Number;
 use Livewire\Attributes\Locked;
 
@@ -52,6 +53,16 @@ class InsightStat extends StatsOverviewWidget
         return 1;
     }
 
+    /**
+     * @param  array<string, mixed>  $params
+     */
+    public function placeholder(array $params = []): View
+    {
+        return view('filament-insights::components.skeleton', [
+            'variant' => 'stat',
+        ]);
+    }
+
     protected function getStats(): array
     {
         $insights = new InsightQuery($this->resource);
@@ -88,7 +99,6 @@ class InsightStat extends StatsOverviewWidget
 
         $previous = $insights->value($this->config, period: 1);
         $change = $previous == 0 ? null : ($value - $previous) / abs($previous) * 100;
-        [, $trend] = $insights->series([...$this->config, 'group_by' => InsightQuery::sparklineBucket($this->config)]);
 
         $periodText = $showPeriod
             ? InsightQuery::describe($this->config).($change === null ? '' : sprintf(' · %+.0f%% vs previous', $change))
@@ -98,8 +108,6 @@ class InsightStat extends StatsOverviewWidget
         if ($description !== '') {
             $stat->description($description);
         }
-
-        $hasSparklineData = array_filter($trend, static fn (mixed $v): bool => (float) $v != 0.0) !== [];
 
         $stat
             ->descriptionIcon(match (true) {
@@ -112,10 +120,6 @@ class InsightStat extends StatsOverviewWidget
                 $change < 0 => 'danger',
                 default => 'gray',
             });
-
-        if ($hasSparklineData) {
-            $stat->chart($trend);
-        }
 
         return [$stat];
     }

@@ -9,7 +9,12 @@
                     No matching records
                 </div>
             @else
-                <div class="fi-insights-table-scroll" style="--fi-insights-table-accent: {{ $accent }}">
+                <div
+                    class="fi-insights-table-scroll"
+                    style="--fi-insights-table-accent: {{ $accent }}"
+                    wire:loading.class="is-loading"
+                    wire:target="search,clearSearch,sortBy"
+                >
                     <table class="fi-insights-table">
                         <thead>
                             <tr>
@@ -100,7 +105,12 @@
                     @endif
                 </div>
             @else
-                <div class="fi-insights-table-scroll" style="--fi-insights-table-accent: {{ $accent }}">
+                <div
+                    class="fi-insights-table-scroll"
+                    style="--fi-insights-table-accent: {{ $accent }}"
+                    wire:loading.class="is-loading"
+                    wire:target="search,clearSearch,sortBy"
+                >
                     <table class="fi-insights-table">
                         <thead>
                             <tr>
@@ -381,6 +391,13 @@
         .fi-insights-bool-pill.is-no {
             background: color-mix(in srgb, currentColor 10%, transparent);
             opacity: 0.72;
+        }
+        .fi-insights-table-scroll {
+            transition: opacity 150ms ease;
+        }
+        .fi-insights-table-scroll.is-loading {
+            opacity: 0.45;
+            pointer-events: none;
         }
     </style>
 </x-filament-widgets::widget>

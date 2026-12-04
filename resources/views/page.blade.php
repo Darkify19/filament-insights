@@ -10,6 +10,7 @@
         $globalPeriods = \CarlJanzell\FilamentInsights\Pages\InsightsPage::GLOBAL_PERIODS;
         $widgets = $this->getDashboardMounts();
         $canManage = \CarlJanzell\FilamentInsights\FilamentInsightsPlugin::get()->isManageable();
+        $lazyWidgets = \CarlJanzell\FilamentInsights\FilamentInsightsPlugin::get()->isLazyWidgets();
         $arrangeable = $canManage && ! $this->previewing;
         $showTabsBar = count($visibleTabs) > 1 || $arrangeable;
         $spans = \CarlJanzell\FilamentInsights\Pages\InsightsPage::SPANS;
@@ -154,8 +155,45 @@
     @endif
 
     <div
+        class="fi-insights-skeleton-board"
+        wire:loading.block
+        wire:target="selectTab,selectPeriod"
+        aria-live="polite"
+        aria-busy="true"
+    >
+        <div class="fi-insights-grid-shell">
+            <div class="fi-insights-grid">
+                @for ($s = 0; $s < 4; $s++)
+                    <div class="fi-insights-card" style="--fi-insights-span: 3">
+                        <div class="fi-insights-card-body">
+                            @include('filament-insights::components.skeleton', ['variant' => 'stat'])
+                        </div>
+                    </div>
+                @endfor
+                <div class="fi-insights-card" style="--fi-insights-span: 6">
+                    <div class="fi-insights-card-body">
+                        @include('filament-insights::components.skeleton', ['variant' => 'chart', 'chart' => 'bar'])
+                    </div>
+                </div>
+                <div class="fi-insights-card" style="--fi-insights-span: 6">
+                    <div class="fi-insights-card-body">
+                        @include('filament-insights::components.skeleton', ['variant' => 'chart', 'chart' => 'doughnut'])
+                    </div>
+                </div>
+                <div class="fi-insights-card" style="--fi-insights-span: 12">
+                    <div class="fi-insights-card-body">
+                        @include('filament-insights::components.skeleton', ['variant' => 'table'])
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div
         class="fi-insights-tab-panel"
         wire:key="insights-tab-{{ $activeTabId }}"
+        wire:loading.remove
+        wire:target="selectTab,selectPeriod"
         role="tabpanel"
         aria-label="{{ $activeTabMeta['label'] }}"
     >
@@ -497,6 +535,7 @@
                                 @if (filled($openSection['align'] ?? null)) data-align="{{ $openSection['align'] }}" @endif
                                 @if (filled($openSection['divider'] ?? null)) data-divider="{{ $openSection['divider'] }}" @endif
                                 @if (filled($openSection['divider_weight'] ?? null)) data-divider-weight="{{ $openSection['divider_weight'] }}" @endif
+                                @if (filled($openSection['divider_opacity'] ?? null)) data-divider-opacity="{{ $openSection['divider_opacity'] }}" @endif
                                 @if (filled($openSection['vpadding'] ?? null)) data-vpadding="{{ $openSection['vpadding'] }}" @endif
                                 aria-hidden="true"
                             ></div>
@@ -524,6 +563,7 @@
                                 'data-vpadding' => $widget['vpadding'] ?? null,
                                 'data-divider' => $widget['divider'] ?? null,
                                 'data-divider-weight' => $widget['divider_weight'] ?? null,
+                                'data-divider-opacity' => $widget['divider_opacity'] ?? null,
                                 ...($arrangeable ? [
                                     'role' => 'listitem',
                                     'tabindex' => '0',
@@ -748,11 +788,23 @@
 
                             <div class="fi-insights-card-body">
                                 @php
-                                    $periodSegment = in_array($widget['type'] ?? null, ['stat', 'chart', 'table'], true)
+                                    $widgetType = $widget['type'] ?? null;
+                                    $periodSegment = in_array($widgetType, ['stat', 'chart', 'table'], true)
                                         ? ($activePeriodKey !== '' ? $activePeriodKey : 'default')
                                         : 'static';
+                                    $hasLiveHeroMetrics = $widgetType === 'hero'
+                                        && collect($widget['props']['config']['metrics'] ?? [])->contains(
+                                            fn (mixed $m): bool => is_array($m) && ($m['source'] ?? 'model') === 'model'
+                                        );
+                                    $shouldLazyMount = $lazyWidgets && (
+                                        in_array($widgetType, ['stat', 'chart', 'table'], true)
+                                        || $hasLiveHeroMetrics
+                                    );
+                                    $mountProps = $shouldLazyMount
+                                        ? [...$widget['props'], 'lazy' => true]
+                                        : $widget['props'];
                                 @endphp
-                                @livewire($widget['class'], $widget['props'], key($activeTabId.'-'.$periodSegment.'-'.$widget['key']))
+                                @livewire($widget['class'], $mountProps, key($activeTabId.'-'.$periodSegment.'-'.$widget['key']))
                             </div>
                         </div>
                     @endif
@@ -766,6 +818,7 @@
                         @if (filled($openSection['align'] ?? null)) data-align="{{ $openSection['align'] }}" @endif
                         @if (filled($openSection['divider'] ?? null)) data-divider="{{ $openSection['divider'] }}" @endif
                         @if (filled($openSection['divider_weight'] ?? null)) data-divider-weight="{{ $openSection['divider_weight'] }}" @endif
+                        @if (filled($openSection['divider_opacity'] ?? null)) data-divider-opacity="{{ $openSection['divider_opacity'] }}" @endif
                         @if (filled($openSection['vpadding'] ?? null)) data-vpadding="{{ $openSection['vpadding'] }}" @endif
                         aria-hidden="true"
                     ></div>
@@ -1090,10 +1143,31 @@
             height: 100%;
         }
         .fi-insights-card-body .fi-wi-chart-canvas-ctn,
-        .fi-insights-card-body .fi-section-content {
+        .fi-insights-card-body .fi-section:not(.fi-section-not-contained) .fi-section-content {
             min-width: 0;
             max-width: 100%;
             overflow: hidden;
+        }
+        /* Never let host themes paint card borders/backgrounds onto StatsOverviewWidget's invisible not-contained section wrapper. */
+        .fi-insights-card .fi-insights-card-body .fi-section.fi-section-not-contained,
+        .dark .fi-insights-card .fi-insights-card-body .fi-section.fi-section-not-contained {
+            background: transparent !important;
+            background-color: transparent !important;
+            border: 0 !important;
+            border-radius: 0 !important;
+            box-shadow: none !important;
+            --tw-ring-shadow: 0 0 #0000 !important;
+        }
+        .fi-insights-card-body .fi-section-not-contained > .fi-section-content-ctn,
+        .fi-insights-card-body .fi-section-not-contained > .fi-section-content-ctn > .fi-section-content,
+        .fi-insights-card-body .fi-section-not-contained .fi-sc,
+        .fi-insights-card-body .fi-section-not-contained .fi-grid,
+        .fi-insights-card-body .fi-section-not-contained .fi-grid-col {
+            height: 100%;
+        }
+        .fi-insights-card-body .fi-section-not-contained > .fi-section-content-ctn > .fi-section-content {
+            padding: 0 !important;
+            overflow: visible !important;
         }
         .fi-insights-card-body canvas {
             max-width: 100% !important;
@@ -1122,12 +1196,12 @@
         [data-accent="gray"] { --fi-insights-accent: #64748b; }
 
         /* Subtle semantic accent strip clipped cleanly inside the card when an accent color is chosen (unless overridden by Borderless or Accent Left). */
-        .fi-insights-card[data-accent]:not([data-surface="transparent"]):not([data-border="none"]):not([data-border="accent_left"]) .fi-insights-card-body .fi-section,
+        .fi-insights-card[data-accent]:not([data-surface="transparent"]):not([data-border="none"]):not([data-border="accent_left"]) .fi-insights-card-body .fi-section:not(.fi-section-not-contained),
         .fi-insights-card[data-accent]:not([data-surface="transparent"]):not([data-border="none"]):not([data-border="accent_left"]) .fi-insights-card-body .fi-wi-stats-overview-stat {
             position: relative;
             overflow: hidden;
         }
-        .fi-insights-card[data-accent]:not([data-surface="transparent"]):not([data-border="none"]):not([data-border="accent_left"]) .fi-insights-card-body .fi-section::before,
+        .fi-insights-card[data-accent]:not([data-surface="transparent"]):not([data-border="none"]):not([data-border="accent_left"]) .fi-insights-card-body .fi-section:not(.fi-section-not-contained)::before,
         .fi-insights-card[data-accent]:not([data-surface="transparent"]):not([data-border="none"]):not([data-border="accent_left"]) .fi-insights-card-body .fi-wi-stats-overview-stat::before {
             content: '';
             position: absolute;
@@ -1141,21 +1215,21 @@
         }
 
         /* Optional card background opacity & transparent surfaces (text and charts remain 100% crisp). */
-        .fi-insights-card[data-surface="translucent"] .fi-insights-card-body .fi-section,
+        .fi-insights-card[data-surface="translucent"] .fi-insights-card-body .fi-section:not(.fi-section-not-contained),
         .fi-insights-card[data-surface="translucent"] .fi-insights-card-body .fi-wi-stats-overview-stat,
         .fi-insights-card[data-surface="translucent"] .fi-insights-card-body .fi-ta-ctn {
             background-color: rgb(255 255 255 / 0.68) !important;
             backdrop-filter: blur(12px) saturate(130%);
             -webkit-backdrop-filter: blur(12px) saturate(130%);
         }
-        .dark .fi-insights-card[data-surface="translucent"] .fi-insights-card-body .fi-section,
+        .dark .fi-insights-card[data-surface="translucent"] .fi-insights-card-body .fi-section:not(.fi-section-not-contained),
         .dark .fi-insights-card[data-surface="translucent"] .fi-insights-card-body .fi-wi-stats-overview-stat,
         .dark .fi-insights-card[data-surface="translucent"] .fi-insights-card-body .fi-ta-ctn {
             background-color: color-mix(in srgb, var(--gray-900, #18181b) 62%, transparent) !important;
             border-color: rgb(255 255 255 / 0.10) !important;
         }
 
-        .fi-insights-card[data-surface="frosted"] .fi-insights-card-body .fi-section,
+        .fi-insights-card[data-surface="frosted"] .fi-insights-card-body .fi-section:not(.fi-section-not-contained),
         .fi-insights-card[data-surface="frosted"] .fi-insights-card-body .fi-wi-stats-overview-stat,
         .fi-insights-card[data-surface="frosted"] .fi-insights-card-body .fi-ta-ctn {
             background-color: rgb(255 255 255 / 0.36) !important;
@@ -1164,7 +1238,7 @@
             backdrop-filter: blur(10px);
             -webkit-backdrop-filter: blur(10px);
         }
-        .dark .fi-insights-card[data-surface="frosted"] .fi-insights-card-body .fi-section,
+        .dark .fi-insights-card[data-surface="frosted"] .fi-insights-card-body .fi-section:not(.fi-section-not-contained),
         .dark .fi-insights-card[data-surface="frosted"] .fi-insights-card-body .fi-wi-stats-overview-stat,
         .dark .fi-insights-card[data-surface="frosted"] .fi-insights-card-body .fi-ta-ctn {
             background-color: rgb(255 255 255 / 0.04) !important;
@@ -1172,7 +1246,7 @@
             box-shadow: none !important;
         }
 
-        .fi-insights-card[data-surface="transparent"] .fi-insights-card-body .fi-section,
+        .fi-insights-card[data-surface="transparent"] .fi-insights-card-body .fi-section:not(.fi-section-not-contained),
         .fi-insights-card[data-surface="transparent"] .fi-insights-card-body .fi-wi-stats-overview-stat,
         .fi-insights-card[data-surface="transparent"] .fi-insights-card-body .fi-ta-ctn {
             background-color: transparent !important;
@@ -1187,16 +1261,17 @@
             border-top: 0 !important;
         }
 
-        /* Optional widget-container padding presets (None / Compact / Default / Spacious).
-           Applies strictly to the outer widget shell (never alters inner data cards, rows, or cell padding). */
-        .fi-insights-card[data-padding="none"] .fi-insights-card-body .fi-section-header {
+        /* Optional widget-container padding presets (None / Compact / Standard / Spacious).
+           Applies strictly to the outer widget shell (never alters inner data cards, rows, or cell padding,
+           and never targets StatsOverviewWidget's invisible .fi-section-not-contained wrapper). */
+        .fi-insights-card[data-padding="none"] .fi-insights-card-body .fi-section:not(.fi-section-not-contained) .fi-section-header {
             padding: 0 0 0.75rem 0 !important;
         }
-        .fi-insights-card[data-padding="none"] .fi-insights-card-body .fi-section-content {
+        .fi-insights-card[data-padding="none"] .fi-insights-card-body .fi-section:not(.fi-section-not-contained) .fi-section-content {
             padding: 0 !important;
         }
         .fi-insights-card[data-padding="none"] .fi-insights-card-body .fi-wi-stats-overview-stat {
-            padding: 0.55rem 0.7rem !important;
+            padding: 0.75rem 0.9rem !important;
         }
         .fi-insights-card[data-padding="none"][data-surface="transparent"] .fi-insights-card-body .fi-wi-stats-overview-stat {
             padding: 0 !important;
@@ -1210,17 +1285,17 @@
             padding: 0 !important;
         }
 
-        .fi-insights-card[data-padding="compact"] .fi-insights-card-body .fi-section-header {
+        .fi-insights-card[data-padding="compact"] .fi-insights-card-body .fi-section:not(.fi-section-not-contained) .fi-section-header {
             padding: 0.75rem 1rem 0.5rem !important;
         }
-        .fi-insights-card[data-padding="compact"] .fi-insights-card-body .fi-section-content {
+        .fi-insights-card[data-padding="compact"] .fi-insights-card-body .fi-section:not(.fi-section-not-contained) .fi-section-content {
             padding: 0.5rem 1rem 0.85rem !important;
         }
         .fi-insights-card[data-padding="compact"] .fi-insights-card-body .fi-wi-insights-table .fi-section-content {
             padding: 0 !important;
         }
         .fi-insights-card[data-padding="compact"] .fi-insights-card-body .fi-wi-stats-overview-stat {
-            padding: 0.85rem 1rem !important;
+            padding: 0.95rem 1.1rem !important;
         }
         .fi-insights-card[data-padding="compact"] .fi-insights-card-body .fi-insights-hero-shell {
             padding: 0.9rem 1.05rem !important;
@@ -1232,10 +1307,10 @@
             padding: 0.7rem 0.9rem !important;
         }
 
-        .fi-insights-card[data-padding="spacious"] .fi-insights-card-body .fi-section-header {
+        .fi-insights-card[data-padding="spacious"] .fi-insights-card-body .fi-section:not(.fi-section-not-contained) .fi-section-header {
             padding: 1.75rem 2rem 0.85rem !important;
         }
-        .fi-insights-card[data-padding="spacious"] .fi-insights-card-body .fi-section-content {
+        .fi-insights-card[data-padding="spacious"] .fi-insights-card-body .fi-section:not(.fi-section-not-contained) .fi-section-content {
             padding: 0.85rem 2rem 1.85rem !important;
         }
         .fi-insights-card[data-padding="spacious"] .fi-insights-card-body .fi-wi-insights-table .fi-section-content {
@@ -1258,20 +1333,34 @@
         .fi-insights-section[data-divider-weight="medium"],
         .fi-insights-section-end[data-divider-weight="medium"] {
             --fi-section-line-size: 2px;
-            --fi-section-line-alpha: 26%;
-            --fi-section-line-dark-alpha: 24%;
         }
         .fi-insights-section[data-divider-weight="bold"],
         .fi-insights-section-end[data-divider-weight="bold"] {
             --fi-section-line-size: 3px;
-            --fi-section-line-alpha: 38%;
-            --fi-section-line-dark-alpha: 36%;
         }
         .fi-insights-section[data-divider-weight="heavy"],
         .fi-insights-section-end[data-divider-weight="heavy"] {
             --fi-section-line-size: 4px;
-            --fi-section-line-alpha: 54%;
+        }
+        .fi-insights-section[data-divider-opacity="subtle"],
+        .fi-insights-section-end[data-divider-opacity="subtle"] {
+            --fi-section-line-alpha: 15%;
+            --fi-section-line-dark-alpha: 15%;
+        }
+        .fi-insights-section[data-divider-opacity="medium"],
+        .fi-insights-section-end[data-divider-opacity="medium"] {
+            --fi-section-line-alpha: 50%;
             --fi-section-line-dark-alpha: 50%;
+        }
+        .fi-insights-section[data-divider-opacity="strong"],
+        .fi-insights-section-end[data-divider-opacity="strong"] {
+            --fi-section-line-alpha: 75%;
+            --fi-section-line-dark-alpha: 75%;
+        }
+        .fi-insights-section[data-divider-opacity="full"],
+        .fi-insights-section-end[data-divider-opacity="full"] {
+            --fi-section-line-alpha: 100%;
+            --fi-section-line-dark-alpha: 100%;
         }
 
         .fi-insights-section[data-divider="top"],
@@ -1287,12 +1376,12 @@
             left: 0;
             right: 0;
             height: var(--fi-section-line-size, 1px);
-            background: color-mix(in srgb, var(--fi-insights-accent, currentColor) var(--fi-section-line-alpha, 18%), transparent);
+            background: color-mix(in srgb, var(--fi-insights-accent, currentColor) var(--fi-section-line-alpha, 30%), transparent);
             pointer-events: none;
         }
         .dark .fi-insights-section[data-divider="top"]::before,
         .dark .fi-insights-section[data-divider="both"]::before {
-            background: color-mix(in srgb, var(--fi-insights-accent, #ffffff) var(--fi-section-line-dark-alpha, 16%), transparent);
+            background: color-mix(in srgb, var(--fi-insights-accent, #ffffff) var(--fi-section-line-dark-alpha, 26%), transparent);
         }
         .fi-insights-section-end {
             position: relative;
@@ -1318,11 +1407,11 @@
             display: block;
             width: 100%;
             height: var(--fi-section-line-size, 1px);
-            background: color-mix(in srgb, var(--fi-insights-accent, currentColor) var(--fi-section-line-alpha, 18%), transparent);
+            background: color-mix(in srgb, var(--fi-insights-accent, currentColor) var(--fi-section-line-alpha, 30%), transparent);
         }
         .dark .fi-insights-section-end[data-divider="bottom"]::after,
         .dark .fi-insights-section-end[data-divider="both"]::after {
-            background: color-mix(in srgb, var(--fi-insights-accent, #ffffff) var(--fi-section-line-dark-alpha, 16%), transparent);
+            background: color-mix(in srgb, var(--fi-insights-accent, #ffffff) var(--fi-section-line-dark-alpha, 26%), transparent);
         }
 
         /* Optional vertical-only padding presets (top & bottom only — never alters horizontal width). */
@@ -1388,21 +1477,21 @@
         }
 
         /* Optional card border / chrome presets (Borderless / Accent Left / Accent Top). */
-        .fi-insights-card[data-border="none"] .fi-insights-card-body .fi-section,
+        .fi-insights-card[data-border="none"] .fi-insights-card-body .fi-section:not(.fi-section-not-contained),
         .fi-insights-card[data-border="none"] .fi-insights-card-body .fi-wi-stats-overview-stat,
         .fi-insights-card[data-border="none"] .fi-insights-card-body .fi-ta-ctn {
             border-color: transparent !important;
             box-shadow: none !important;
             --tw-ring-shadow: 0 0 #0000 !important;
         }
-        .fi-insights-card[data-border="accent_left"] .fi-insights-card-body .fi-section,
+        .fi-insights-card[data-border="accent_left"] .fi-insights-card-body .fi-section:not(.fi-section-not-contained),
         .fi-insights-card[data-border="accent_left"] .fi-insights-card-body .fi-wi-stats-overview-stat,
-        .fi-insights-card[data-border="accent_top"] .fi-insights-card-body .fi-section,
+        .fi-insights-card[data-border="accent_top"] .fi-insights-card-body .fi-section:not(.fi-section-not-contained),
         .fi-insights-card[data-border="accent_top"] .fi-insights-card-body .fi-wi-stats-overview-stat {
             position: relative;
             overflow: hidden;
         }
-        .fi-insights-card[data-border="accent_left"] .fi-insights-card-body .fi-section::before,
+        .fi-insights-card[data-border="accent_left"] .fi-insights-card-body .fi-section:not(.fi-section-not-contained)::before,
         .fi-insights-card[data-border="accent_left"] .fi-insights-card-body .fi-wi-stats-overview-stat::before {
             content: '';
             position: absolute;
@@ -1414,7 +1503,7 @@
             pointer-events: none;
             z-index: 1;
         }
-        .fi-insights-card[data-border="accent_top"] .fi-insights-card-body .fi-section::before,
+        .fi-insights-card[data-border="accent_top"] .fi-insights-card-body .fi-section:not(.fi-section-not-contained)::before,
         .fi-insights-card[data-border="accent_top"] .fi-insights-card-body .fi-wi-stats-overview-stat::before {
             content: '';
             position: absolute;
@@ -1429,14 +1518,14 @@
 
         /* Optional corner radius presets (Sharp / Extra Soft). */
         .fi-insights-card[data-radius="sharp"] .fi-insights-card-body,
-        .fi-insights-card[data-radius="sharp"] .fi-insights-card-body .fi-section,
+        .fi-insights-card[data-radius="sharp"] .fi-insights-card-body .fi-section:not(.fi-section-not-contained),
         .fi-insights-card[data-radius="sharp"] .fi-insights-card-body .fi-wi-stats-overview-stat,
         .fi-insights-card[data-radius="sharp"] .fi-insights-card-body .fi-insights-hero-shell,
         .fi-insights-card[data-radius="sharp"] .fi-insights-card-body .fi-insights-note-shell {
             border-radius: 0.25rem !important;
         }
         .fi-insights-card[data-radius="soft"] .fi-insights-card-body,
-        .fi-insights-card[data-radius="soft"] .fi-insights-card-body .fi-section,
+        .fi-insights-card[data-radius="soft"] .fi-insights-card-body .fi-section:not(.fi-section-not-contained),
         .fi-insights-card[data-radius="soft"] .fi-insights-card-body .fi-wi-stats-overview-stat,
         .fi-insights-card[data-radius="soft"] .fi-insights-card-body .fi-insights-hero-shell,
         .fi-insights-card[data-radius="soft"] .fi-insights-card-body .fi-insights-note-shell {
@@ -1855,23 +1944,6 @@
             width: 100%;
             font-family: inherit;
         }
-        .fi-insights-template-tiles {
-            grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-        }
-        .fi-insights-type-tiles {
-            grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
-        }
-        .fi-insights-type-tiles .fi-btn {
-            min-height: 4.35rem;
-            padding: 0.65rem 0.45rem !important;
-        }
-        @media (max-width: 420px) {
-            .fi-insights-square-tiles,
-            .fi-insights-template-tiles,
-            .fi-insights-type-tiles {
-                grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-            }
-        }
         .fi-insights-square-tiles .fi-fo-toggle-buttons-btn-ctn {
             padding-top: 0 !important;
             margin: 0 !important;
@@ -1891,7 +1963,61 @@
             font-size: 0.8rem !important;
             font-weight: 600 !important;
             line-height: 1.2 !important;
+            white-space: normal !important;
             transition: transform 130ms ease, box-shadow 150ms ease, border-color 150ms ease, background-color 150ms ease;
+        }
+        .fi-insights-square-tiles .fi-btn .fi-btn-label,
+        .fi-insights-tile-copy {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 0.18rem;
+            white-space: normal !important;
+            width: 100%;
+        }
+        .fi-insights-template-tiles,
+        .fi-insights-type-tiles {
+            grid-template-columns: 1fr !important;
+            gap: 0.5rem !important;
+        }
+        .fi-insights-template-tiles .fi-btn,
+        .fi-insights-type-tiles .fi-btn {
+            flex-direction: row !important;
+            align-items: center !important;
+            justify-content: flex-start !important;
+            text-align: left !important;
+            min-height: 0;
+            padding: 0.75rem 0.95rem !important;
+            gap: 0.8rem !important;
+        }
+        .fi-insights-template-tiles .fi-btn .fi-btn-label,
+        .fi-insights-template-tiles .fi-insights-tile-copy,
+        .fi-insights-type-tiles .fi-btn .fi-btn-label,
+        .fi-insights-type-tiles .fi-insights-tile-copy {
+            align-items: flex-start !important;
+            text-align: left !important;
+        }
+        @media (max-width: 520px) {
+            .fi-insights-square-tiles:not(.fi-insights-template-tiles):not(.fi-insights-type-tiles) {
+                grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+            }
+        }
+        .fi-insights-tile-title {
+            display: block;
+            font-size: 0.82rem;
+            font-weight: 650;
+            line-height: 1.25;
+        }
+        .fi-insights-tile-desc {
+            display: block;
+            font-size: 0.71rem;
+            font-weight: 400;
+            line-height: 1.35;
+            opacity: 0.72;
+        }
+        .fi-insights-square-tiles .fi-fo-toggle-buttons-input:checked + .fi-btn .fi-insights-tile-desc,
+        .fi-insights-square-tiles .fi-btn[aria-pressed="true"] .fi-insights-tile-desc {
+            opacity: 0.88;
         }
         .fi-insights-square-tiles .fi-btn .fi-icon,
         .fi-insights-square-tiles .fi-btn svg {
@@ -1913,6 +2039,162 @@
         .dark .fi-insights-square-tiles .fi-fo-toggle-buttons-input:checked + .fi-btn,
         .dark .fi-insights-square-tiles .fi-btn[aria-pressed="true"] {
             box-shadow: 0 6px 18px -4px rgb(0 0 0 / 0.55);
+        }
+
+        /* Skeletal Loading Shimmer (per-widget lazy placeholders + tab/period switch board) */
+        .fi-insights-skeleton-board {
+            display: none;
+            width: 100%;
+        }
+        .fi-insights-skeleton {
+            width: 100%;
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+        }
+        .fi-insights-skeleton-card {
+            width: 100%;
+            height: 100%;
+            padding: 1.25rem;
+            border-radius: 0.75rem;
+            border: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+            background: rgb(255 255 255 / 0.72);
+            box-shadow: 0 1px 2px rgb(0 0 0 / 0.04);
+        }
+        .dark .fi-insights-skeleton-card {
+            border-color: rgb(255 255 255 / 0.08);
+            background: rgb(255 255 255 / 0.03);
+            box-shadow: none;
+        }
+        .fi-insights-card[data-surface="transparent"] .fi-insights-skeleton-card {
+            background: transparent !important;
+            border-color: transparent !important;
+            box-shadow: none !important;
+            padding-inline: 0.25rem;
+        }
+        .fi-insights-card[data-padding="none"] .fi-insights-skeleton--stat .fi-insights-skeleton-card {
+            padding: 0.85rem 1rem;
+        }
+        .fi-insights-card[data-radius="sharp"] .fi-insights-skeleton-card {
+            border-radius: 0.25rem;
+        }
+        .fi-insights-card[data-radius="soft"] .fi-insights-skeleton-card {
+            border-radius: 1.35rem;
+        }
+        .fi-insights-skel-stack {
+            display: flex;
+            flex-direction: column;
+        }
+        .fi-insights-skel-row {
+            display: flex;
+            align-items: center;
+        }
+        .fi-insights-skel-between {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 0.75rem;
+        }
+        .fi-insights-skel-bar,
+        .fi-insights-skel-donut {
+            display: block;
+            border-radius: 0.35rem;
+            background: linear-gradient(
+                100deg,
+                color-mix(in srgb, currentColor 8%, transparent) 20%,
+                color-mix(in srgb, currentColor 15%, transparent) 42%,
+                color-mix(in srgb, currentColor 8%, transparent) 64%
+            );
+            background-size: 240% 100%;
+            animation: fi-insights-shimmer 1.45s ease-in-out infinite;
+        }
+        .dark .fi-insights-skel-bar,
+        .dark .fi-insights-skel-donut {
+            background: linear-gradient(
+                100deg,
+                rgb(255 255 255 / 0.06) 20%,
+                rgb(255 255 255 / 0.13) 42%,
+                rgb(255 255 255 / 0.06) 64%
+            );
+            background-size: 240% 100%;
+        }
+        .fi-insights-skel-chart-area {
+            height: 12.75rem;
+        }
+        .fi-insights-skeleton--compact .fi-insights-skel-chart-area {
+            height: 9.5rem;
+        }
+        .fi-insights-skeleton--tall .fi-insights-skel-chart-area {
+            height: 17.5rem;
+        }
+        .fi-insights-skel-bars {
+            display: grid;
+            grid-template-columns: repeat(7, minmax(0, 1fr));
+            align-items: end;
+            gap: 0.65rem;
+            padding: 0.5rem 0.25rem 0;
+        }
+        .fi-insights-skel-col {
+            width: 100%;
+            border-radius: 0.35rem 0.35rem 0.15rem 0.15rem;
+        }
+        .fi-insights-skel-donut-wrap {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 1rem;
+            padding: 0.5rem 0;
+        }
+        .fi-insights-skel-donut {
+            width: 10.5rem;
+            height: 10.5rem;
+            border-radius: 9999px;
+            -webkit-mask: radial-gradient(farthest-side, transparent 58%, #000 59%);
+            mask: radial-gradient(farthest-side, transparent 58%, #000 59%);
+        }
+        .fi-insights-skel-mini-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 0.65rem;
+        }
+        .fi-insights-skel-mini-card {
+            display: flex;
+            flex-direction: column;
+            gap: 0.5rem;
+            padding: 0.85rem;
+            border-radius: 0.65rem;
+            border: 1px solid color-mix(in srgb, currentColor 9%, transparent);
+            background: color-mix(in srgb, currentColor 2.5%, transparent);
+        }
+        .fi-insights-skel-table {
+            display: flex;
+            flex-direction: column;
+            gap: 0.1rem;
+        }
+        .fi-insights-skel-tr {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 0.75rem;
+            padding: 0.65rem 0.15rem;
+            border-top: 1px solid color-mix(in srgb, currentColor 8%, transparent);
+        }
+        .fi-insights-skel-tr--head {
+            border-top: 0;
+            padding-top: 0.25rem;
+            padding-bottom: 0.5rem;
+            opacity: 0.72;
+        }
+        @keyframes fi-insights-shimmer {
+            0% { background-position: 120% 0; }
+            100% { background-position: -120% 0; }
+        }
+        @media (prefers-reduced-motion: reduce) {
+            .fi-insights-skel-bar,
+            .fi-insights-skel-donut {
+                animation: none;
+            }
         }
     </style>
 </x-filament-panels::page>

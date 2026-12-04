@@ -142,15 +142,9 @@
 
         /* Footer / Footnote style */
         .fi-insights-note--footer {
-            padding: 0.75rem 1.05rem;
+            padding: 0.25rem 0;
             border-radius: 0.7rem;
-            background: color-mix(in srgb, currentColor 4%, transparent) !important;
-            border: 1px solid color-mix(in srgb, currentColor 10%, transparent) !important;
             box-shadow: none !important;
-        }
-        .dark .fi-insights-note--footer {
-            background: rgb(255 255 255 / 0.035) !important;
-            border-color: rgb(255 255 255 / 0.08) !important;
         }
         .fi-insights-note-footer-row {
             display: flex;

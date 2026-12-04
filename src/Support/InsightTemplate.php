@@ -35,6 +35,7 @@ class InsightTemplate
                 'id' => 'observatory',
                 'name' => 'Executive Observatory',
                 'description' => 'Hero banner with live metrics, breakdown charts, directory table, and footer note.',
+                'includes' => ['Hero Banner', '2 Sections', 'Donut Chart', 'Metric Cards', 'Horizontal Bar', 'Directory Table', 'Footer Note'],
                 'icon' => 'heroicon-m-sparkles',
                 'scope' => 'Full page',
                 'recommends_date_filter' => false,
@@ -43,6 +44,7 @@ class InsightTemplate
                 'id' => 'kpi_command',
                 'name' => 'KPI Command Center',
                 'description' => 'Compact header, 4-card KPI strip, area trend paired with distribution bars, and searchable directory.',
+                'includes' => ['Compact Header', '4× KPI Stat', 'Area Trend', 'Distribution Bars', 'Directory Table'],
                 'icon' => 'heroicon-m-bolt',
                 'scope' => 'Full page',
                 'recommends_date_filter' => true,
@@ -51,6 +53,7 @@ class InsightTemplate
                 'id' => 'editorial_brief',
                 'name' => 'Editorial Report Brief',
                 'description' => 'Centered display headline, key takeaway callout, frameless emerald charts, summary table, and footnote.',
+                'includes' => ['Display Hero', 'Callout Note', 'Donut Chart', 'Horizontal Bar', 'Summary Table', 'Footer Note'],
                 'icon' => 'heroicon-m-document-text',
                 'scope' => 'Full page',
                 'recommends_date_filter' => false,
@@ -58,7 +61,8 @@ class InsightTemplate
             'pulse_monitor' => [
                 'id' => 'pulse_monitor',
                 'name' => 'Activity & Pulse Monitor',
-                'description' => 'Split hero with live highlights, 30-day daily activity line chart, sparkline KPIs, and recent feed.',
+                'description' => 'Split hero with live highlights, 30-day daily activity line chart, trend KPIs, and recent feed.',
+                'includes' => ['Split Hero', '30d Line Chart', '2× Trend KPI', 'Category Bar', 'Recent Records Table'],
                 'icon' => 'heroicon-m-clock',
                 'scope' => 'Full page',
                 'recommends_date_filter' => true,
@@ -67,6 +71,7 @@ class InsightTemplate
                 'id' => 'snapshot_section',
                 'name' => 'Snapshot & Cards',
                 'description' => 'A ready-made section pairing a Donut share ring with Metric Cards.',
+                'includes' => ['Section', 'Donut Chart', 'Metric Cards'],
                 'icon' => 'heroicon-m-squares-2x2',
                 'scope' => 'Section',
                 'recommends_date_filter' => false,
@@ -75,6 +80,7 @@ class InsightTemplate
                 'id' => 'trends_section',
                 'name' => 'Trends & Distribution',
                 'description' => 'A ready-made section combining an Area trend chart with a Distribution bar list.',
+                'includes' => ['Section', 'Area Trend', 'Distribution Bars'],
                 'icon' => 'heroicon-m-presentation-chart-line',
                 'scope' => 'Section',
                 'recommends_date_filter' => false,
@@ -83,6 +89,7 @@ class InsightTemplate
                 'id' => 'directory_section',
                 'name' => 'Summary & Directory',
                 'description' => 'A ready-made section with a KPI counter, grouped summary table, and searchable records table.',
+                'includes' => ['Section', 'KPI Stat', 'Summary Table', 'Directory Table'],
                 'icon' => 'heroicon-m-table-cells',
                 'scope' => 'Section',
                 'recommends_date_filter' => false,
@@ -91,6 +98,7 @@ class InsightTemplate
                 'id' => 'kpi_strip',
                 'name' => 'KPI Counter Strip',
                 'description' => 'A balanced row of 4 accent-bordered KPI stat cards ready to drop at the top of any tab.',
+                'includes' => ['Section', '4× KPI Stat'],
                 'icon' => 'heroicon-m-chart-bar',
                 'scope' => 'Section',
                 'recommends_date_filter' => false,
@@ -99,6 +107,7 @@ class InsightTemplate
                 'id' => 'comparison_matrix',
                 'name' => 'Comparison Matrix',
                 'description' => 'Colorblind-safe stacked bar comparison paired with a horizontal category ranking.',
+                'includes' => ['Section', 'Stacked Bar', 'Horizontal Ranking'],
                 'icon' => 'heroicon-m-chart-bar-square',
                 'scope' => 'Section',
                 'recommends_date_filter' => false,
@@ -107,6 +116,7 @@ class InsightTemplate
                 'id' => 'numeric_breakdown',
                 'name' => 'Totals & Numeric Analysis',
                 'description' => 'Sum, average, and peak KPI counters paired with a grouped bar chart and totals summary table.',
+                'includes' => ['Section', '3× Numeric KPI', 'Grouped Bar', 'Summary Table'],
                 'icon' => 'heroicon-m-banknotes',
                 'scope' => 'Section',
                 'recommends_date_filter' => false,
@@ -132,6 +142,9 @@ class InsightTemplate
                 'id' => $id,
                 'name' => (string) ($entry['name'] ?? Str::headline($id)),
                 'description' => (string) ($entry['description'] ?? 'Custom pre-made dashboard section template.'),
+                'includes' => is_array($entry['includes'] ?? null)
+                    ? array_values(array_filter($entry['includes'], 'is_string'))
+                    : (is_array($entry['widgets'] ?? null) ? static::summarizeWidgets($entry['widgets']) : []),
                 'icon' => is_string($entry['icon'] ?? null) && $entry['icon'] !== ''
                     ? $entry['icon']
                     : 'heroicon-m-rectangle-stack',
@@ -203,6 +216,7 @@ class InsightTemplate
                 'id' => $id,
                 'name' => Str::limit($name, 50, ''),
                 'description' => Str::limit(trim((string) ($entry['description'] ?? 'Saved custom dashboard template.')), 160, ''),
+                'includes' => static::summarizeWidgets($widgets),
                 'icon' => $icon,
                 'scope' => 'Saved',
                 'saved' => true,
@@ -316,6 +330,184 @@ class InsightTemplate
         $all = static::all();
 
         return (bool) ($all[$templateId]['recommends_date_filter'] ?? false);
+    }
+
+    /**
+     * Generates widgets for one or multiple selected data sources. When multiple models are chosen,
+     * combines top Hero live metrics into a single banner and builds per-dataset sections cleanly.
+     *
+     * @param  list<array{resource: ?string, insights: ?InsightQuery, label: string}>  $sources
+     * @return list<array<string, mixed>>
+     */
+    public static function buildForMultiple(string $templateId, array $sources): array
+    {
+        if ($sources === []) {
+            return static::build($templateId, null, null, 'Records');
+        }
+
+        if (count($sources) === 1) {
+            $first = $sources[0];
+
+            return static::build($templateId, $first['resource'], $first['insights'], $first['label']);
+        }
+
+        $perSource = [];
+        foreach ($sources as $src) {
+            $built = static::build($templateId, $src['resource'], $src['insights'], $src['label']);
+            if ($built !== []) {
+                $perSource[] = [
+                    'source' => $src,
+                    'widgets' => $built,
+                ];
+            }
+        }
+
+        if ($perSource === []) {
+            return [];
+        }
+
+        $combined = [];
+        $hero = null;
+        $footer = null;
+
+        // If the template leads with a Hero banner, unify all selected models' live counts into one top Hero.
+        $firstWidgets = $perSource[0]['widgets'];
+        if (($firstWidgets[0]['type'] ?? null) === 'hero') {
+            $hero = $firstWidgets[0];
+            $labels = array_values(array_filter(array_map(
+                static fn (array $entry): string => trim($entry['source']['label']),
+                $perSource,
+            )));
+
+            $joinedTitle = count($labels) === 2
+                ? $labels[0].' & '.$labels[1]
+                : 'Multi-Dataset';
+            $hero['label'] = static::replaceSourceLabel(
+                (string) ($hero['label'] ?? 'Overview'),
+                $perSource[0]['source']['label'],
+                $joinedTitle,
+            );
+            if (isset($hero['highlight']) && is_string($hero['highlight'])) {
+                $hero['highlight'] = static::replaceSourceLabel(
+                    $hero['highlight'],
+                    $perSource[0]['source']['label'],
+                    $joinedTitle,
+                );
+            }
+            if (isset($hero['description']) && is_string($hero['description'])) {
+                $hero['description'] = 'Unified live overview across '.implode(', ', $labels).'.';
+            }
+
+            if (($hero['variant'] ?? 'banner') !== 'header') {
+                $metrics = [];
+                foreach (array_slice($perSource, 0, 4) as $entry) {
+                    if ($entry['source']['resource'] !== null) {
+                        $metrics[] = [
+                            'source' => 'model',
+                            'resource' => $entry['source']['resource'],
+                            'label' => 'Total '.$entry['source']['label'],
+                        ];
+                    }
+                }
+                if ($metrics !== []) {
+                    $hero['metrics'] = $metrics;
+                }
+            }
+
+            $combined[] = $hero;
+        }
+
+        foreach ($perSource as $entry) {
+            $src = $entry['source'];
+            $items = $entry['widgets'];
+
+            if ($hero !== null && ($items[0]['type'] ?? null) === 'hero') {
+                array_shift($items);
+            }
+
+            // Hold trailing footer note until the end so we don't repeat it between datasets.
+            $last = $items !== [] ? $items[count($items) - 1] : null;
+            if ($last !== null && ($last['type'] ?? null) === 'note' && ($last['note_style'] ?? null) === 'footer') {
+                $footer = array_pop($items);
+            }
+
+            if ($items === []) {
+                continue;
+            }
+
+            // Ensure each model's block opens with a clear section header.
+            if (($items[0]['type'] ?? null) !== 'section') {
+                $combined[] = [
+                    'type' => 'section',
+                    'label' => $src['label'],
+                    'description' => 'Live metrics and breakdown for '.Str::lower($src['label']).'.',
+                ];
+            }
+
+            array_push($combined, ...$items);
+        }
+
+        if ($footer !== null) {
+            $allLabels = implode(', ', array_map(static fn (array $e): string => $e['source']['label'], $perSource));
+            $footer['body'] = "Live metrics calculated directly from {$allLabels} records.";
+            $combined[] = $footer;
+        }
+
+        return $combined;
+    }
+
+    /**
+     * Produces human-readable widget chips (e.g. `2× KPI Stat`, `Donut Chart`, `Records Table`)
+     * so users know exactly what widgets a saved or custom template adds.
+     *
+     * @param  list<array<string, mixed>>  $widgets
+     * @return list<string>
+     */
+    public static function summarizeWidgets(array $widgets): array
+    {
+        $counts = [];
+
+        foreach ($widgets as $item) {
+            if (! is_array($item)) {
+                continue;
+            }
+
+            $label = match ($item['type'] ?? null) {
+                'section' => 'Section',
+                'hero' => ($item['variant'] ?? null) === 'header' ? 'Compact Header' : 'Hero Banner',
+                'note' => match ($item['note_style'] ?? 'callout') {
+                    'footer' => 'Footer Note',
+                    'subheader' => 'Sub-header',
+                    default => 'Callout Note',
+                },
+                'stat' => 'KPI Stat',
+                'table' => ($item['table_mode'] ?? 'records') === 'summary' ? 'Summary Table' : 'Records Table',
+                'chart' => match ($item['chart'] ?? 'bar') {
+                    'doughnut' => 'Donut Chart',
+                    'pie' => 'Pie Chart',
+                    'line' => 'Line Chart',
+                    'area' => 'Area Trend',
+                    'horizontal_bar' => 'Horizontal Bar',
+                    'stacked_bar' => 'Stacked Bar',
+                    'distribution' => 'Distribution Bars',
+                    'cards' => 'Metric Cards',
+                    default => 'Bar Chart',
+                },
+                'widget' => 'Custom Widget',
+                default => null,
+            };
+
+            if ($label !== null) {
+                $counts[$label] = ($counts[$label] ?? 0) + 1;
+            }
+        }
+
+        $chips = [];
+        foreach ($counts as $name => $count) {
+            $chips[] = $count > 1 ? "{$count}× {$name}" : $name;
+        }
+
+        return $chips;
     }
 
     /**
@@ -580,6 +772,7 @@ class InsightTemplate
         $widgets[] = [
             'type' => 'note',
             'note_style' => 'footer',
+            'surface' => 'transparent',
             'label' => 'Data Source',
             'body' => "Live metrics calculated directly from {$sourceLabel} records.",
             'span' => 12,
@@ -992,6 +1185,7 @@ class InsightTemplate
         $widgets[] = [
             'type' => 'note',
             'note_style' => 'footer',
+            'surface' => 'transparent',
             'label' => 'Methodology',
             'body' => "Figures reflect live {$lowerSource} records with active governance and access scopes applied.",
             'span' => 12,

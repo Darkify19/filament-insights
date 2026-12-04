@@ -134,4 +134,17 @@ class InsightBreakdown extends Widget
             'insightCaption' => $insightCaption,
         ];
     }
+
+    /**
+     * @param  array<string, mixed>  $params
+     */
+    public function placeholder(array $params = []): View
+    {
+        $cfg = is_array($params['config'] ?? null) ? $params['config'] : $this->config;
+
+        return view('filament-insights::components.skeleton', [
+            'variant' => 'breakdown',
+            'chart' => is_string($cfg['chart'] ?? null) ? $cfg['chart'] : 'cards',
+        ]);
+    }
 }

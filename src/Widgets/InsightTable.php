@@ -212,4 +212,17 @@ class InsightTable extends Widget
             'rows' => $rows,
         ];
     }
+
+    /**
+     * @param  array<string, mixed>  $params
+     */
+    public function placeholder(array $params = []): View
+    {
+        $cfg = is_array($params['config'] ?? null) ? $params['config'] : $this->config;
+
+        return view('filament-insights::components.skeleton', [
+            'variant' => 'table',
+            'height' => is_string($cfg['height'] ?? null) ? $cfg['height'] : null,
+        ]);
+    }
 }

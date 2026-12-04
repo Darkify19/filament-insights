@@ -512,6 +512,20 @@ class InsightChart extends ChartWidget
         ]);
     }
 
+    /**
+     * @param  array<string, mixed>  $params
+     */
+    public function placeholder(array $params = []): View
+    {
+        $cfg = is_array($params['config'] ?? null) ? $params['config'] : $this->config;
+
+        return view('filament-insights::components.skeleton', [
+            'variant' => 'chart',
+            'chart' => is_string($cfg['chart'] ?? null) ? $cfg['chart'] : 'bar',
+            'height' => is_string($cfg['height'] ?? null) ? $cfg['height'] : null,
+        ]);
+    }
+
     protected function isRound(): bool
     {
         return in_array($this->chartStyle(), ['pie', 'doughnut'], true);

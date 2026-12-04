@@ -42,7 +42,8 @@ it('shows a stat with its change against the previous period', function () {
         'resource' => OrderResource::class,
     ])
         ->assertSee('Orders')
-        ->assertSee('Last 30 days · +100% vs previous');
+        ->assertSee('Last 30 days · +100% vs previous')
+        ->assertDontSeeHtml('fi-wi-stats-overview-stat-chart');
 });
 
 it('shows an amount as money in the plugin currency', function () {

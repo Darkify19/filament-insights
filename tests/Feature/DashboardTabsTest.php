@@ -1,5 +1,6 @@
 <?php
 
+use CarlJanzell\FilamentInsights\FilamentInsightsPlugin;
 use CarlJanzell\FilamentInsights\Models\InsightDashboard;
 use CarlJanzell\FilamentInsights\Pages\StandaloneInsightsPage;
 use CarlJanzell\FilamentInsights\Support\InsightTemplate;
@@ -10,6 +11,8 @@ use CarlJanzell\FilamentInsights\Tests\Fixtures\Models\Customer;
 use CarlJanzell\FilamentInsights\Widgets\InsightBreakdown;
 use CarlJanzell\FilamentInsights\Widgets\InsightChart;
 use CarlJanzell\FilamentInsights\Widgets\InsightHero;
+use CarlJanzell\FilamentInsights\Widgets\InsightStat;
+use CarlJanzell\FilamentInsights\Widgets\InsightTable;
 use Livewire\Livewire;
 
 it('keeps legacy flat-list dashboards backward compatible and hides the tab bar from viewers', function () {
@@ -276,16 +279,36 @@ it('supports optional widget padding presets and omits default icons from templa
         expect($section)->not->toHaveKey('icon');
     }
 
-    // Widget padding presets ('none', 'compact', 'spacious') persist cleanly and emit data-padding attributes
+    // Widget padding defaults to 'default' (standard) for canvas charts & tables,
+    // and 'none' for KPI stats, breakdown charts (distribution / metric cards), heroes & notes.
+    // Footer notes default to transparent surface.
     dashboard([
-        statWidget('Flush Stat', ['padding' => 'none', 'surface' => 'transparent']),
+        statWidget('Default Flush Stat'),
         statWidget('Compact Stat', ['padding' => 'compact']),
         statWidget('Spacious Stat', ['padding' => 'spacious']),
-        statWidget('Normal Stat'),
+        statWidget('Standard Stat', ['padding' => 'default']),
+        ['type' => 'chart', 'chart' => 'bar', 'label' => 'Default Bar', 'aggregate' => 'count', 'group_by' => 'status', 'span' => 6],
+        ['type' => 'chart', 'chart' => 'doughnut', 'label' => 'Default Donut', 'aggregate' => 'count', 'group_by' => 'status', 'span' => 6],
+        ['type' => 'chart', 'chart' => 'distribution', 'label' => 'Flush Dist', 'aggregate' => 'count', 'group_by' => 'status', 'span' => 6],
+        ['type' => 'chart', 'chart' => 'cards', 'label' => 'Flush Cards', 'aggregate' => 'count', 'group_by' => 'status', 'span' => 6],
+        ['type' => 'table', 'table_mode' => 'records', 'label' => 'Default Table', 'columns' => ['status'], 'span' => 12],
+        ['type' => 'note', 'note_style' => 'footer', 'label' => 'Source', 'body' => 'Live data.', 'span' => 12],
     ]);
 
     $mounts = Livewire::test(OrderInsights::class)->instance()->getDashboardMounts();
-    expect(array_column($mounts, 'padding'))->toBe(['none', 'compact', 'spacious', null]);
+    expect(array_column($mounts, 'padding'))->toBe([
+        'none',
+        'compact',
+        'spacious',
+        null,
+        null,
+        null,
+        'none',
+        'none',
+        null,
+        'none',
+    ])
+        ->and($mounts[9]['surface'])->toBe('transparent');
 
     $this->get(OrderInsights::getUrl())
         ->assertOk()
@@ -421,67 +444,25 @@ it('overrides widget date windows via the per-tab global date filter bar without
     expect($saved['tabs'][0]['widgets'][0]['range'])->toBe('90');
 });
 
-it('exports and imports multi-tab dashboard layouts cleanly as JSON in replace and append modes', function () {
+it('groups Add widget, Add section, and Templates into a single header action group and removes export/import', function () {
     signIn(true);
-    InsightDashboard::query()->updateOrCreate(['key' => OrderInsights::class], [
-        'widgets' => [
-            'version' => 2,
-            'tab_surface' => 'transparent',
-            'tabs' => [
-                [
-                    'id' => 'overview',
-                    'label' => 'Overview',
-                    'icon' => null,
-                    'description' => 'Primary tab',
-                    'show_date_filter' => true,
-                    'widgets' => [statWidget('Exported KPI')],
-                ],
-            ],
-        ],
-    ]);
 
-    $page = Livewire::test(OrderInsights::class);
-    $exported = $page->instance()->dashboardExportJson();
-    $decoded = json_decode($exported, true);
+    $page = Livewire::test(OrderInsights::class)
+        ->assertActionExists('addWidget')
+        ->assertActionExists('addSection')
+        ->assertActionExists('useTemplate')
+        ->assertActionDoesNotExist('importExport');
 
-    expect($decoded['version'])->toBe(2)
-        ->and($decoded['tab_surface'])->toBe('transparent')
-        ->and($decoded['tabs'][0]['label'])->toBe('Overview')
-        ->and($decoded['tabs'][0]['show_date_filter'])->toBeTrue();
+    $page->mountAction('addWidget')
+        ->assertMountedActionModalSeeHtml('fi-insights-tile-desc')
+        ->assertMountedActionModalSee('Single headline metric with icon and period comparison')
+        ->assertMountedActionModalSee('Bars, lines, donuts, breakdowns, and metric cards');
 
-    // Append mode adds imported tab alongside existing ones
-    $appendPayload = json_encode([
-        'version' => 2,
-        'tabs' => [
-            [
-                'id' => 'imported-sales',
-                'label' => 'Imported Sales',
-                'widgets' => [statWidget('Sales KPI')],
-            ],
-        ],
-    ]);
-
-    $page->callAction('importExport', [
-        'import_mode' => 'append',
-        'import_json' => $appendPayload,
-    ])->assertHasNoActionErrors();
-
-    expect(array_column($page->instance()->dashboardTabs(), 'id'))->toBe(['overview', 'imported-sales']);
-
-    // Replace mode restores the original exported JSON cleanly
-    $page->callAction('importExport', [
-        'import_mode' => 'replace',
-        'import_json' => $exported,
-    ])->assertHasNoActionErrors();
-
-    expect(array_column($page->instance()->dashboardTabs(), 'id'))->toBe(['overview'])
-        ->and($page->instance()->dashboardTabSurface())->toBe('transparent');
-
-    // Viewers are forbidden from exporting or importing
-    signIn(false);
     Livewire::test(OrderInsights::class)
-        ->call('importDashboardJson', $exported, 'replace')
-        ->assertForbidden();
+        ->mountAction('useTemplate')
+        ->assertMountedActionModalSeeHtml('fi-insights-tile-desc')
+        ->assertMountedActionModalSee('Widgets added:')
+        ->assertMountedActionModalSee('Hero Banner');
 });
 
 it('enforces canViewTab access hook for viewers while allowing managers to edit all tabs', function () {
@@ -664,50 +645,6 @@ it('moves a section together with all its child widgets when changing tabs in ed
         ->and($archiveLabels)->toBe(['Sales Block', 'Revenue KPI', 'Orders KPI']);
 });
 
-it('sanitizes unknown widget types, unregistered custom widgets, and invalid icons/colors during JSON import', function () {
-    signIn(true);
-
-    $payload = json_encode([
-        'version' => 2,
-        'tabs' => [
-            [
-                'id' => 'cleaned',
-                'label' => 'Cleaned',
-                'widgets' => [
-                    [
-                        'type' => 'stat',
-                        'label' => 'Valid KPI',
-                        'aggregate' => 'count',
-                        'span' => 4,
-                        'icon' => 'heroicon-o-nonexistent-icon',
-                        'color' => 'neon-pink',
-                    ],
-                    [
-                        'type' => 'bogus_type',
-                        'label' => 'Should Be Dropped',
-                    ],
-                    [
-                        'type' => 'widget',
-                        'widget' => 'App\\Filament\\Widgets\\UnregisteredSecretWidget',
-                        'label' => 'Blocked Custom',
-                    ],
-                ],
-            ],
-        ],
-    ]);
-
-    Livewire::test(OrderInsights::class)
-        ->call('importDashboardJson', $payload, 'replace');
-
-    $saved = InsightDashboard::where('key', OrderInsights::class)->first()->widgets;
-    $widgets = $saved['tabs'][0]['widgets'] ?? [];
-
-    expect($widgets)->toHaveCount(1)
-        ->and($widgets[0]['label'])->toBe('Valid KPI')
-        ->and($widgets[0])->not->toHaveKey('icon')
-        ->and($widgets[0])->not->toHaveKey('color');
-});
-
 it('hides empty sections and deduplicates section anchor IDs in preview mode', function () {
     signIn(true);
 
@@ -788,29 +725,6 @@ it('persists, hydrates, renders, and sanitizes horizontal and vertical alignment
         ->assertSeeHtml('data-align="right"')
         ->assertSeeHtml('data-valign="center"')
         ->assertSeeHtml('data-valign="bottom"');
-
-    // Invalid align / valign values in imported JSON are stripped cleanly.
-    $badJson = json_encode([
-        'version' => 2,
-        'tabs' => [[
-            'id' => 'overview',
-            'label' => 'Overview',
-            'widgets' => [[
-                'type' => 'stat',
-                'label' => 'Sanitized KPI',
-                'aggregate' => 'count',
-                'span' => 4,
-                'align' => 'diagonal',
-                'valign' => 'floating',
-            ]],
-        ]],
-    ]);
-
-    $page->call('importDashboardJson', $badJson, 'replace');
-    $reloaded = InsightDashboard::where('key', OrderInsights::class)->first()->widgets;
-    $importedWidget = $reloaded['tabs'][0]['widgets'][0] ?? $reloaded[0];
-    expect($importedWidget)->not->toHaveKey('align')
-        ->and($importedWidget)->not->toHaveKey('valign');
 });
 
 it('saves an active tab as a reusable template, lists it under Saved, and deletes it cleanly', function () {
@@ -922,7 +836,7 @@ it('rebinds a saved template to a different data source while preserving visual 
                             ],
                             'span' => 12,
                             'surface' => 'transparent',
-                            'padding' => 'none',
+                            'padding' => 'compact',
                         ],
                         [
                             'type' => 'stat',
@@ -981,7 +895,7 @@ it('rebinds a saved template to a different data source while preserving visual 
         'label' => 'Customers',
         'starter' => 'template',
         'template' => 'saved_reusable_observatory',
-        'resource' => CustomerResource::class,
+        'resources' => [CustomerResource::class],
     ])
         ->assertHasNoActionErrors()
         ->assertSet('activeTab', 'customers');
@@ -997,7 +911,7 @@ it('rebinds a saved template to a different data source while preserving visual 
         ->and($widgets[0]['highlight'])->toBe('Customers')
         ->and($widgets[0]['metrics'][0]['resource'])->toBe(CustomerResource::class)
         ->and($widgets[0]['metrics'][0]['label'])->toBe('Total Customers')
-        ->and($widgets[0]['padding'])->toBe('none')
+        ->and($widgets[0]['padding'])->toBe('compact')
         // Stat rebound to CustomerResource: sum(total) smartly remapped to sum(credit_limit), ordered_at -> created_at, filters cleared, styles preserved
         ->and($widgets[1]['resource'])->toBe(CustomerResource::class)
         ->and($widgets[1]['label'])->toBe('Total Customers Revenue')
@@ -1095,7 +1009,7 @@ it('switches a tab data source inside editTab with optional source scoping', fun
         ->and($widgets[1]['label'])->toBe('Existing Customers');
 });
 
-it('persists, renders, and sanitizes vertical-only padding for both sections and widgets', function () {
+it('persists, renders, and sanitizes vertical-only padding for sections and non-KPI widgets', function () {
     signIn(true);
 
     $page = Livewire::test(OrderInsights::class)
@@ -1105,19 +1019,20 @@ it('persists, renders, and sanitizes vertical-only padding for both sections and
         ])
         ->assertHasNoActionErrors()
         ->callAction('addWidget', [
-            'type' => 'stat',
-            'label' => 'Spacious KPI',
-            'aggregate' => 'count',
+            'type' => 'note',
+            'note_style' => 'callout',
+            'label' => 'Spacious Note',
+            'body' => 'Extra vertical breathing room.',
             'span' => 6,
             'vpadding' => 'spacious',
         ])
         ->assertHasNoActionErrors()
         ->callAction('addWidget', [
             'type' => 'stat',
-            'label' => 'Default KPI',
+            'label' => 'KPI Without Vpadding',
             'aggregate' => 'count',
             'span' => 6,
-            'vpadding' => 'default',
+            'vpadding' => 'spacious',
         ])
         ->assertHasNoActionErrors();
 
@@ -1149,12 +1064,14 @@ it('supports optional top and bottom horizontal divider lines on sections', func
             'label' => 'Both Lines',
             'divider' => 'both',
             'divider_weight' => 'bold',
+            'divider_opacity' => 'strong',
         ])
         ->assertHasNoActionErrors()
         ->callAction('addSection', [
             'label' => 'No Line',
             'divider' => 'none',
             'divider_weight' => 'heavy',
+            'divider_opacity' => 'full',
         ])
         ->assertHasNoActionErrors();
 
@@ -1162,16 +1079,20 @@ it('supports optional top and bottom horizontal divider lines on sections', func
 
     expect($saved[0]['divider'])->toBe('top')
         ->and($saved[0])->not->toHaveKey('divider_weight')
+        ->and($saved[0])->not->toHaveKey('divider_opacity')
         ->and($saved[1]['divider'])->toBe('bottom')
         ->and($saved[2]['divider'])->toBe('both')
         ->and($saved[2]['divider_weight'])->toBe('bold')
+        ->and($saved[2]['divider_opacity'])->toBe('strong')
         ->and($saved[3])->not->toHaveKey('divider')
-        ->and($saved[3])->not->toHaveKey('divider_weight');
+        ->and($saved[3])->not->toHaveKey('divider_weight')
+        ->and($saved[3])->not->toHaveKey('divider_opacity');
 
     $page->assertSeeHtml('data-divider="top"')
         ->assertSeeHtml('data-divider="bottom"')
         ->assertSeeHtml('data-divider="both"')
         ->assertSeeHtml('data-divider-weight="bold"')
+        ->assertSeeHtml('data-divider-opacity="strong"')
         ->assertSeeHtml('class="fi-insights-section-end"');
 
     // Bottom horizontal line renders AFTER the section's child widgets, not directly under the header.
@@ -1190,4 +1111,110 @@ it('supports optional top and bottom horizontal divider lines on sections', func
     expect($headerPos)->toBeInt()
         ->and($childPos)->toBeGreaterThan($headerPos)
         ->and($footerPos)->toBeGreaterThan($childPos);
+});
+
+it('builds combined multi-model templates when multiple data sources are selected', function () {
+    signIn(true);
+
+    // Every built-in template exposes a clear description and widget breakdown list.
+    foreach (InsightTemplate::all() as $tpl) {
+        expect($tpl['description'])->toBeString()->not->toBe('')
+            ->and($tpl['includes'])->toBeArray()->not->toBeEmpty();
+    }
+
+    $multiPageClass = new class extends StandaloneInsightsPage
+    {
+        public static function getDashboardKey(): string
+        {
+            return 'test.multi-source.combined-template';
+        }
+
+        public static function getDataSources(): array
+        {
+            return [
+                OrderResource::class => 'Orders',
+                CustomerResource::class => 'Customers',
+            ];
+        }
+    };
+
+    $page = Livewire::test($multiPageClass::class)
+        ->callAction('useTemplate', [
+            'template' => 'observatory',
+            'resources' => [OrderResource::class, CustomerResource::class],
+            'mode' => 'replace',
+        ])
+        ->assertHasNoActionErrors();
+
+    $widgets = InsightDashboard::where('key', $multiPageClass::getDashboardKey())->first()->widgets;
+
+    // Unified top Hero contains live model metrics for BOTH Orders and Customers.
+    $heroes = array_values(array_filter($widgets, fn (array $w): bool => ($w['type'] ?? null) === 'hero'));
+    expect($heroes)->toHaveCount(1);
+
+    $heroMetricResources = array_column($heroes[0]['metrics'] ?? [], 'resource');
+    expect($heroMetricResources)->toContain(OrderResource::class)
+        ->and($heroMetricResources)->toContain(CustomerResource::class);
+
+    // Both selected resources have generated data widgets in the combined layout.
+    $boundResources = array_values(array_unique(array_filter(array_column($widgets, 'resource'))));
+    expect($boundResources)->toContain(OrderResource::class)
+        ->and($boundResources)->toContain(CustomerResource::class);
+
+    // Creating a new tab from a template with multiple models also works cleanly.
+    $page->callAction('addTab', [
+        'label' => 'Combined View',
+        'starter' => 'template',
+        'template' => 'snapshot_section',
+        'resources' => [OrderResource::class, CustomerResource::class],
+    ])->assertHasNoActionErrors();
+
+    $doc = InsightDashboard::where('key', $multiPageClass::getDashboardKey())->first()->widgets;
+    $combinedTab = $doc['tabs'][count($doc['tabs']) - 1];
+    $tabResources = array_values(array_unique(array_filter(array_column($combinedTab['widgets'], 'resource'))));
+
+    expect($combinedTab['label'])->toBe('Combined View')
+        ->and($tabResources)->toContain(OrderResource::class)
+        ->and($tabResources)->toContain(CustomerResource::class);
+});
+
+it('renders shape-matched skeletal loading placeholders for lazy widgets and tab/period switches', function () {
+    signIn(true);
+
+    // Every data widget renders a tailored skeleton placeholder matching its visual layout.
+    expect((new InsightStat)->placeholder()->render())
+        ->toContain('fi-insights-skeleton--stat');
+    expect((new InsightChart)->placeholder(['config' => ['chart' => 'doughnut']])->render())
+        ->toContain('fi-insights-skeleton--chart')
+        ->toContain('fi-insights-skel-donut');
+    expect((new InsightBreakdown)->placeholder(['config' => ['chart' => 'cards']])->render())
+        ->toContain('fi-insights-skeleton--breakdown')
+        ->toContain('fi-insights-skel-mini-grid');
+    expect((new InsightTable)->placeholder(['config' => ['height' => 'tall']])->render())
+        ->toContain('fi-insights-skeleton--table')
+        ->toContain('fi-insights-skeleton--tall');
+    expect((new InsightHero)->placeholder(['config' => ['variant' => 'banner']])->render())
+        ->toContain('fi-insights-skeleton--hero');
+
+    // Enabling lazyWidgets renders lazy placeholders on initial page load + tab-switching skeleton board.
+    dashboard([
+        statWidget('Lazy KPI'),
+        ['type' => 'chart', 'chart' => 'doughnut', 'label' => 'Lazy Donut', 'aggregate' => 'count', 'group_by' => 'status', 'span' => 6],
+        ['type' => 'note', 'note_style' => 'footer', 'label' => 'Static Footnote', 'body' => 'Always eager.', 'span' => 12],
+    ]);
+
+    $plugin = FilamentInsightsPlugin::get();
+    $plugin->lazyWidgets(true);
+
+    try {
+        $this->get(OrderInsights::getUrl())
+            ->assertOk()
+            ->assertSee('fi-insights-skeleton-board', escape: false)
+            ->assertSee('wire:target="selectTab,selectPeriod"', escape: false)
+            ->assertSee('fi-insights-skeleton--stat', escape: false)
+            ->assertSee('fi-insights-skel-donut', escape: false)
+            ->assertSee('Always eager.');
+    } finally {
+        $plugin->lazyWidgets(false);
+    }
 });
