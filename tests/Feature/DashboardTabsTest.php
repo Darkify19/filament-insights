@@ -8,6 +8,9 @@ use CarlJanzell\FilamentInsights\Tests\Fixtures\Filament\CustomerResource;
 use CarlJanzell\FilamentInsights\Tests\Fixtures\Filament\OrderInsights;
 use CarlJanzell\FilamentInsights\Tests\Fixtures\Filament\OrderResource;
 use CarlJanzell\FilamentInsights\Tests\Fixtures\Models\Customer;
+use CarlJanzell\FilamentInsights\Tests\Fixtures\Models\CustomerProfile;
+use CarlJanzell\FilamentInsights\Tests\Fixtures\Models\Order;
+use CarlJanzell\FilamentInsights\Tests\Fixtures\Models\Tag;
 use CarlJanzell\FilamentInsights\Widgets\InsightBreakdown;
 use CarlJanzell\FilamentInsights\Widgets\InsightChart;
 use CarlJanzell\FilamentInsights\Widgets\InsightHero;
@@ -1234,5 +1237,79 @@ it('renders shape-matched skeletal loading placeholders for lazy widgets and tab
             ->assertSee('Always eager.');
     } finally {
         $plugin->lazyWidgets(false);
+    }
+});
+
+it('excludes models via config/filament-insights.php, plugin API, wildcards, and insights:exclude-models command', function () {
+    $autoDiscoverPage = new class extends StandaloneInsightsPage
+    {
+        public static function getDashboardKey(): string
+        {
+            return 'test.standalone.excluded-models';
+        }
+
+        public static function getModelPaths(): array
+        {
+            return [__DIR__.'/../Fixtures/Models'];
+        }
+    };
+
+    $plugin = FilamentInsightsPlugin::get();
+    $configFile = config_path('filament-insights.php');
+    $hadConfigFile = file_exists($configFile);
+    $originalConfigContents = $hadConfigFile ? file_get_contents($configFile) : null;
+
+    try {
+        // Baseline: all fixture models with tables are discovered.
+        $autoDiscoverPage::flushDataSourceCache();
+        $baseline = $autoDiscoverPage::getFlatDataSources();
+        expect($baseline)->toHaveKey(Order::class)
+            ->and($baseline)->toHaveKey(Customer::class)
+            ->and($baseline)->toHaveKey(CustomerProfile::class)
+            ->and($baseline)->toHaveKey(Tag::class);
+
+        // 1. Config-level exact class + wildcard pattern + plugin API exclusion all merge cleanly.
+        config()->set('filament-insights.excluded_models', [
+            Customer::class,
+            '*Profile',
+        ]);
+        $plugin->excludeModels(['*Tag']);
+        $autoDiscoverPage::flushDataSourceCache();
+
+        $filtered = $autoDiscoverPage::getFlatDataSources();
+        expect($filtered)->toHaveKey(Order::class)
+            ->and($filtered)->not->toHaveKey(Customer::class)
+            ->and($filtered)->not->toHaveKey(CustomerProfile::class)
+            ->and($filtered)->not->toHaveKey(Tag::class)
+            ->and($autoDiscoverPage::resolveWidgetResource(Customer::class))->toBeNull()
+            ->and($autoDiscoverPage::resolveWidgetResource(Order::class))
+            ->toBe(Order::class);
+
+        // 2. Artisan command creates config/filament-insights.php, merges, and supports --replace.
+        $this->artisan('insights:exclude-models', [
+            'models' => [Customer::class, 'App\\Models\\Kafka*'],
+            '--replace' => true,
+        ])->assertSuccessful();
+
+        expect(file_exists($configFile))->toBeTrue();
+        $written = require $configFile;
+        expect($written['excluded_models'])->toBe([Customer::class, 'App\\Models\\Kafka*']);
+
+        $this->artisan('insights:exclude-models', [
+            'models' => ['*Staging'],
+        ])->assertSuccessful();
+
+        $merged = require $configFile;
+        expect($merged['excluded_models'])->toBe([Customer::class, 'App\\Models\\Kafka*', '*Staging']);
+    } finally {
+        config()->set('filament-insights.excluded_models', []);
+        $plugin->excludeModels([]);
+        $autoDiscoverPage::flushDataSourceCache();
+
+        if ($hadConfigFile && $originalConfigContents !== null) {
+            file_put_contents($configFile, $originalConfigContents);
+        } elseif (file_exists($configFile)) {
+            unlink($configFile);
+        }
     }
 });

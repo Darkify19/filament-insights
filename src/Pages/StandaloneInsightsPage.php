@@ -2,6 +2,7 @@
 
 namespace CarlJanzell\FilamentInsights\Pages;
 
+use CarlJanzell\FilamentInsights\FilamentInsightsPlugin;
 use CarlJanzell\FilamentInsights\Pages\Concerns\InteractsWithInsightsDashboard;
 use Filament\Pages\Page;
 use Illuminate\Database\Eloquent\Model;
@@ -33,9 +34,11 @@ abstract class StandaloneInsightsPage extends Page
     protected static array $models = [];
 
     /**
-     * Optional Eloquent Model classes to exclude from auto-discovery.
+     * Optional Eloquent Model classes or wildcard patterns (e.g. "App\Models\Kafka*", "*Staging")
+     * to exclude from auto-discovery. Merged with `config('filament-insights.excluded_models')`
+     * and `FilamentInsightsPlugin::excludeModels(...)`.
      *
-     * @var list<class-string<Model>>
+     * @var list<string>
      */
     protected static array $excludedModels = [];
 
@@ -53,11 +56,61 @@ abstract class StandaloneInsightsPage extends Page
     }
 
     /**
-     * @return list<class-string<Model>>
+     * Merged list of excluded model class names and wildcard patterns from:
+     * 1. `config/filament-insights.php` (`excluded_models`)
+     * 2. `FilamentInsightsPlugin::make()->excludeModels(...)`
+     * 3. Page-level `static::$excludedModels`
+     *
+     * @return list<string>
      */
     public static function getExcludedModels(): array
     {
-        return static::$excludedModels;
+        $fromConfig = config('filament-insights.excluded_models', []);
+        $fromPlugin = rescue(
+            static fn (): array => FilamentInsightsPlugin::get()->getExcludedModels(),
+            [],
+            report: false,
+        );
+
+        $merged = [
+            ...(is_array($fromConfig) ? $fromConfig : []),
+            ...(is_array($fromPlugin) ? $fromPlugin : []),
+            ...static::$excludedModels,
+        ];
+
+        return array_values(array_unique(array_filter(
+            array_map(static fn (mixed $v): string => ltrim(trim((string) $v), '\\'), $merged),
+            static fn (string $v): bool => $v !== '',
+        )));
+    }
+
+    /**
+     * Checks whether a discovered model class matches any exact class name or wildcard pattern.
+     *
+     * @param  list<string>  $excluded
+     */
+    protected static function isModelExcluded(string $class, array $excluded): bool
+    {
+        if ($excluded === []) {
+            return false;
+        }
+
+        $normalized = ltrim($class, '\\');
+        $basename = class_basename($normalized);
+
+        foreach ($excluded as $pattern) {
+            $pattern = ltrim($pattern, '\\');
+
+            if ($pattern === $normalized || $pattern === $basename) {
+                return true;
+            }
+
+            if (str_contains($pattern, '*') && (Str::is($pattern, $normalized) || Str::is($pattern, $basename))) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -96,7 +149,7 @@ abstract class StandaloneInsightsPage extends Page
             $class = $candidate['class'];
             $group = $candidate['group'];
 
-            if (! is_string($class) || in_array($class, $excluded, true) || ! class_exists($class)) {
+            if (! is_string($class) || static::isModelExcluded($class, $excluded) || ! class_exists($class)) {
                 continue;
             }
 

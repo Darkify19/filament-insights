@@ -32,6 +32,13 @@ class FilamentInsightsPlugin implements Plugin
 
     protected ?bool $lazyWidgets = null;
 
+    /**
+     * Eloquent model classes or wildcard patterns excluded from StandaloneInsightsPage auto-discovery.
+     *
+     * @var array<int, string>
+     */
+    protected array $excludedModels = [];
+
     public static function make(): static
     {
         return app(static::class);
@@ -131,6 +138,30 @@ class FilamentInsightsPlugin implements Plugin
     public function isLazyWidgets(): bool
     {
         return $this->lazyWidgets ?? ! app()->runningUnitTests();
+    }
+
+    /**
+     * Unlist specific Eloquent model classes or wildcard patterns (e.g. "App\Models\Kafka*", "*Staging")
+     * from StandaloneInsightsPage auto-discovery and widget queries.
+     *
+     * @param  array<int, string>  $models
+     */
+    public function excludeModels(array $models): static
+    {
+        $this->excludedModels = array_values(array_filter(
+            array_map(static fn (mixed $v): string => ltrim(trim((string) $v), '\\'), $models),
+            static fn (string $v): bool => $v !== '',
+        ));
+
+        return $this;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getExcludedModels(): array
+    {
+        return $this->excludedModels;
     }
 
     public function isManageable(): bool

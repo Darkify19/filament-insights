@@ -50,7 +50,7 @@ AttendanceInsights::linkAction(),
 
 ### Plugin methods
 
-Only these five are fluent config. Each returns the plugin, so chain them in `$panel->plugin(...)`.
+Only these six are fluent config. Each returns the plugin, so chain them in `$panel->plugin(...)`.
 
 | Method | Default | Notes |
 |---|---|---|
@@ -59,6 +59,7 @@ Only these five are fluent config. Each returns the plugin, so chain them in `$p
 | `canManage(bool\|Closure)` | `true` | Who may edit dashboards: the builder actions, templates, and drag-to-reorder. Viewing is not gated here. The default lets everyone who opens a page edit it, so set this. |
 | `currency(?string)` | `null` | ISO 4217 code such as `PHP`. Enables the Money option for sum, average, min and max. Null means no money formatting. |
 | `lazyWidgets(bool)` | `true` (outside tests) | Enables Livewire lazy loading with shape-matched skeletal shimmer placeholders for dashboard widgets. |
+| `excludeModels(array)` | `[]` | Eloquent model classes or wildcard patterns (e.g. `App\Models\Kafka*`, `*Staging`) to unlist from `StandaloneInsightsPage` auto-discovery. Merges with `config/filament-insights.php` (`php artisan insights:exclude-models`) and page-level `$excludedModels`. |
 
 Other public methods, read-only or static: `make()`, `get()` (the plugin for the current panel, at runtime), `getWidgets()`, `getTemplates()`, `getCurrency()`, `isManageable()` (evaluates `canManage`), `getId()` (`insights`).
 
