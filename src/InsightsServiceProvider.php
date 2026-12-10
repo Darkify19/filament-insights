@@ -2,6 +2,7 @@
 
 namespace CarlJanzell\FilamentInsights;
 
+use CarlJanzell\FilamentInsights\Console\Commands\ExcludeModelsCommand;
 use CarlJanzell\FilamentInsights\Widgets\InsightBreakdown;
 use CarlJanzell\FilamentInsights\Widgets\InsightChart;
 use CarlJanzell\FilamentInsights\Widgets\InsightHero;
@@ -17,10 +18,25 @@ class InsightsServiceProvider extends ServiceProvider
 {
     public const PACKAGE = 'carljanzell/filament-insights';
 
+    public function register(): void
+    {
+        $this->mergeConfigFrom(__DIR__.'/../config/filament-insights.php', 'filament-insights');
+    }
+
     public function boot(): void
     {
         $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
         $this->loadViewsFrom(__DIR__.'/../resources/views', 'filament-insights');
+
+        if ($this->app->runningInConsole()) {
+            $this->publishes([
+                __DIR__.'/../config/filament-insights.php' => config_path('filament-insights.php'),
+            ], 'filament-insights-config');
+
+            $this->commands([
+                ExcludeModelsCommand::class,
+            ]);
+        }
 
         // Published by `php artisan filament:assets` and imported by the insights page itself,
         // so no other Filament page downloads them.
